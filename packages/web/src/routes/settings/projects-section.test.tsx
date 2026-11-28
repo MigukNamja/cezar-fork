@@ -265,6 +265,19 @@ describe('Global settings → Projects', () => {
     expect(removeButton('old-spike')?.disabled).toBe(false)
   })
 
+  it('keeps Remove in a wrapping actions cell wide enough for Settings and Remove together', async () => {
+    serve()
+    renderProjects()
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    for (const id of ['shop-backend', 'cezar', 'old-spike']) {
+      const actions = row(id)?.querySelector('[data-slot="project-actions"]')
+      expect(actions?.className).toContain('flex-wrap')
+      expect(actions?.querySelector('[data-action="project-remove"]')).not.toBeNull()
+    }
+    const last = document.querySelectorAll('table col')
+    expect(parseInt((last[last.length - 1] as HTMLElement).style.width, 10)).toBeGreaterThanOrEqual(200)
+  })
+
   it('links each usable project into its own settings — explicitly scoped, none for a missing one', async () => {
     serve()
     renderProjects()

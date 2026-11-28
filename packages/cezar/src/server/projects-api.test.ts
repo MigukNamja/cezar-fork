@@ -696,6 +696,18 @@ describe('workspace projects API', () => {
       };
     };
 
+    it('removes a project whose folder is gone, as a registry-only edit', async () => {
+      const other = await registerProject(otherRoot);
+      rmSync(otherRoot, { recursive: true, force: true });
+      clearProjectProbeCache();
+
+      const { status, body } = await del(other.id);
+
+      expect(status).toBe(200);
+      expect(body.removed).toBe(true);
+      expect((await loadWorkspaceConfig()).projects.map((project) => project.id)).toEqual([]);
+    });
+
     it('deregisters the project, emits project-removed, and leaves every file on disk untouched', async () => {
       // A realistic project: source, git metadata, and its own cezar state — the three things a
       // user would be devastated to lose behind a button labelled "Remove".
