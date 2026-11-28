@@ -168,4 +168,55 @@ describe('cezar secrets proxy binding and resolve (fork #1)', () => {
       expect(errors.at(-1)).toContain('Usage');
     }
   });
+  describe('list --json', () => {
+    const SENTINEL = 'json-sentinel-value';
+    const seed = async () => {
+      await registerProject(root);
+      await cli(['set', 'WS_ONLY', '--workspace'], SENTINEL);
+      await cli(['set', 'BOTH', '--workspace', '--audience', 'proxy', '--host', 'ws.example', '--header', 'X-Ws', '--scheme', 'raw'], SENTINEL);
+      await cli(['set', 'BOTH', '--audience', 'proxy', '--host', 'p.example', '--header', 'Authorization', '--scheme', 'bearer', '--sentinel', 'P_TOKEN'], SENTINEL);
+      await cli(['set', 'PROJ', '--audience', 'cezar,checks'], SENTINEL);
+      lines.length = 0;
+      errors.length = 0;
+    };
+
+    it('merges project over workspace, with scope and binding, never a value', async () => {
+      await seed();
+      expect(await cli(['list', '--json'])).toBe(0);
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0] ?? '')).toEqual([
+        { name: 'BOTH', scope: 'project', audiences: ['proxy'], binding: { hosts: ['p.example'], header: 'Authorization', scheme: 'bearer', sentinel: 'P_TOKEN' } },
+        { name: 'PROJ', scope: 'project', audiences: ['cezar', 'checks'], binding: null },
+        { name: 'WS_ONLY', scope: 'workspace', audiences: ['checks'], binding: null },
+      ]);
+      expect([...lines, ...errors].join('\n')).not.toContain(SENTINEL);
+    });
+
+    it('lists one scope with --workspace', async () => {
+      await seed();
+      expect(await cli(['list', '--json', '--workspace'])).toBe(0);
+      const listed = JSON.parse(lines[0] ?? '') as { name: string; scope: string }[];
+      expect(listed.map((e) => `${e.name}:${e.scope}`)).toEqual(['BOTH:workspace', 'WS_ONLY:workspace']);
+    });
+
+    it('exits non-zero with no stdout when a scope is skipped, and refuses an unregistered dir like text list', async () => {
+      await seed();
+      const real = store.list.bind(store);
+      vi.spyOn(store, 'list').mockImplementation(async (scope) => (scope.kind === 'project' ? { secrets: [], skipped: 'unreadable' } : real(scope)));
+      expect(await cli(['list', '--json'])).toBe(1);
+      expect(lines).toEqual([]);
+      expect(errors.join('\n')).toContain('store skipped');
+      expect(errors.join('\n')).not.toContain(SENTINEL);
+      vi.restoreAllMocks();
+      await runSecretsCommand(['list', '--json', '--repo', join(root, 'nope')], { log: (l) => lines.push(l), error: (l) => errors.push(l) }, process.env, store)
+        .then((code) => expect(code).toBe(1));
+      expect(errors.at(-1)).toContain('not a registered cezar project');
+    });
+
+    it('is a list-only flag', async () => {
+      await registerProject(root);
+      expect(await cli(['set', 'K', '--json'], 'v')).toBe(1);
+      expect(errors.at(-1)).toContain('Usage');
+    });
+  });
 });

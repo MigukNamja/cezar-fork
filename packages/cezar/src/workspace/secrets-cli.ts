@@ -6,9 +6,10 @@ import { SecretStore, SecretsError, type SecretScopeRef } from './secrets.ts';
 import { loadWorkspaceConfig } from './config.ts';
 import { runImportSandcastle } from './secrets-import.ts';
 
-const USAGE = 'Usage: cezar secrets list | set <NAME> [--audience checks,cezar] | unset <NAME> | resolve <NAME>... | import-sandcastle | export --out <file>   [--workspace] [--repo <dir>]\n' +
+const USAGE = 'Usage: cezar secrets list [--json] | set <NAME> [--audience checks,cezar] | unset <NAME> | resolve <NAME>... | import-sandcastle | export --out <file>   [--workspace] [--repo <dir>]\n' +
   '  import-sandcastle copies run-pi-in-colima\'s ~/.sandcastle-secrets into proxy secrets (dry run unless --apply); run it with a bad flag for its usage.\n' +
   '  export --out <file> writes names, hosts and headers of every scope — no values — for a container that sets CEZ_SECRETS_EXPORT to read.\n' +
+  '  list --json prints a name-sorted array of {name, scope, audiences, binding}; with --repo it is the merged view, project over workspace, as resolve sees it. Never a value.\n' +
   '  set --audience proxy --host a.example,b.example --header Authorization --scheme bearer|basic|raw [--sentinel ENV_NAME]\n' +
   '  resolve prints `NAME value` for named proxy secrets to a pipe, only with an OS-keychain key (or --allow-file-key).\n' +
   '  set reads the value from stdin (pipe it in, or type it at the hidden prompt) — never from argv.\n' +
@@ -51,7 +52,7 @@ export async function runSecretsCommand(
     io.error(USAGE);
     return 1;
   }
-  const { action, workspace, repo, audiences, binding, allowFileKey } = parsed;
+  const { action, workspace, repo, audiences, binding, allowFileKey, json } = parsed;
   if (action.kind === 'set' || action.kind === 'unset') {
     const issue = secretNameIssue(action.name);
     if (issue) {
@@ -73,6 +74,7 @@ export async function runSecretsCommand(
   }
   try {
     if (action.kind === 'resolve') return await resolveProxy(action.names, scope, allowFileKey, io, store);
+    if (action.kind === 'list' && json) return await listJson(scope, !workspace && repo !== undefined, io, store);
     if (action.kind === 'list') {
       const [listed, keyBackend] = await Promise.all([store.list(scope), store.keyBackend()]);
       for (const secret of listed.secrets) {
@@ -122,6 +124,7 @@ interface ParsedArgs {
   audiences?: SecretAudience[];
   binding?: SecretBinding;
   allowFileKey: boolean;
+  json: boolean;
 }
 
 function parseArgs(args: string[]): ParsedArgs | undefined {
@@ -130,11 +133,15 @@ function parseArgs(args: string[]): ParsedArgs | undefined {
   let repo: string | undefined;
   let audiences: SecretAudience[] | undefined;
   let allowFileKey = false;
+  let json = false;
   const bind: { hosts?: string[]; header?: string; scheme?: string; sentinel?: string } = {};
   for (let i = 0; i < rest.length; ) {
     const flag = rest[i];
     if (flag === '--workspace') {
       workspace = true;
+      rest.splice(i, 1);
+    } else if (flag === '--json') {
+      json = true;
       rest.splice(i, 1);
     } else if (flag === '--allow-file-key') {
       allowFileKey = true;
@@ -162,9 +169,10 @@ function parseArgs(args: string[]): ParsedArgs | undefined {
   const [command, ...operands] = rest;
   const bindFlags = Object.keys(bind).length > 0;
   if (allowFileKey && command !== 'resolve') return undefined;
-  if (command === 'list' && operands.length === 0 && !bindFlags) return { action: { kind: 'list' }, workspace, repo, allowFileKey };
+  if (json && command !== 'list') return undefined;
+  if (command === 'list' && operands.length === 0 && !bindFlags) return { action: { kind: 'list' }, workspace, repo, allowFileKey, json };
   if (command === 'resolve' && operands.length > 0 && !audiences && !bindFlags) {
-    return { action: { kind: 'resolve', names: operands }, workspace, repo, allowFileKey };
+    return { action: { kind: 'resolve', names: operands }, workspace, repo, allowFileKey, json };
   }
   const [name] = operands;
   if ((command === 'set' || command === 'unset') && name !== undefined && operands.length === 1) {
@@ -177,7 +185,7 @@ function parseArgs(args: string[]): ParsedArgs | undefined {
       if (!parsedBinding.success || !(SECRET_BINDING_SCHEMES as readonly string[]).includes(bind.scheme ?? '')) return undefined;
       binding = parsedBinding.data;
     }
-    return { action: { kind: command, name }, workspace, repo, audiences, binding, allowFileKey };
+    return { action: { kind: command, name }, workspace, repo, audiences, binding, allowFileKey, json };
   }
   return undefined;
 }
@@ -216,6 +224,29 @@ async function resolveProxy(
     return 1;
   }
   for (const secret of secrets) io.log(`${secret.name} ${secret.value}`);
+  return 0;
+}
+
+async function listJson(scope: SecretScopeRef, merged: boolean, io: SecretsCliIo, store: SecretStore): Promise<number> {
+  const scopes: SecretScopeRef[] = merged ? [{ kind: 'workspace' }, scope] : [scope];
+  const listings = await Promise.all(scopes.map((ref) => store.list(ref)));
+  const keyBackend = await store.keyBackend();
+  const skipped = listings.flatMap((listed) => (listed.skipped ? [listed.skipped] : []));
+  if (skipped.length) {
+    for (const reason of skipped) io.error(`cezar secrets: store skipped — ${reason}`);
+    return 1;
+  }
+  const winners = new Map<string, { name: string; scope: 'workspace' | 'project'; audiences: SecretAudience[]; binding: SecretBinding | null }>();
+  listings.forEach((listed, index) => {
+    for (const secret of listed.secrets) {
+      winners.set(secret.name, { name: secret.name, scope: scopes[index]?.kind ?? 'workspace', audiences: secret.audiences, binding: secret.binding ?? null });
+    }
+  });
+  const entries = [...winners.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  io.log(JSON.stringify(entries));
+  io.error(keyBackend === 'keychain'
+    ? '# encrypted with a data key in the OS keychain'
+    : '# encrypted with a data key in ~/.cezar/secrets/.key (no OS keychain in use) — private file, not a vault');
   return 0;
 }
 
