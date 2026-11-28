@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceConfigPath } from '../paths.ts';
@@ -11,6 +11,8 @@ import { RELATED_TESTS_COMMAND } from './templates.ts';
 const resolveCheckCommand = vi.fn();
 vi.mock('./check-instructions.ts', async (importOriginal) => ({ ...(await importOriginal<object>()), resolveCheckCommand }));
 const { RunManager } = await import('./run.ts');
+
+const loginShellKeepsPath = spawnSync('bash', ['-lc', 'echo "$PATH"'], { env: { ...process.env, PATH: `/cez-probe-bin:${process.env.PATH}` }, encoding: 'utf8' }).stdout.includes('/cez-probe-bin');
 
 const run = promisify(execFile);
 const GIT_ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
@@ -94,7 +96,7 @@ describe('check steps under global instructions', () => {
     expect(resolveCheckCommand).toHaveBeenCalledWith(expect.objectContaining({ command: 'jest', instructions: RULE, repoRoot }));
   }, 20_000);
 
-  it('asks again after a transient failure instead of caching it (review F)', async () => {
+  it.skipIf(!loginShellKeepsPath)('asks again after a transient failure instead of caching it (review F)', async () => {
     resolveCheckCommand.mockResolvedValueOnce({ command: 'jest', changed: false, note: 'offline', failed: true });
     const r = newRun();
     const state = { cwd: repoRoot };
@@ -108,14 +110,14 @@ describe('check steps under global instructions', () => {
     expect(resolveCheckCommand).not.toHaveBeenCalled();
   }, 20_000);
 
-  it('never lets a fork head steer its own check: its file names are untrusted input', async () => {
+  it.skipIf(!loginShellKeepsPath)('never lets a fork head steer its own check: its file names are untrusted input', async () => {
     const r = newRun();
     store.updateRun(r.id, { untrustedHead: true });
     expect((await check(r.id, 'jest')).output).toBe('ORIGINAL');
     expect(resolveCheckCommand).not.toHaveBeenCalled();
   }, 20_000);
 
-  it('makes no call without instructions, or with instructions that never mention checks', async () => {
+  it.skipIf(!loginShellKeepsPath)('makes no call without instructions, or with instructions that never mention checks', async () => {
     rmSync(workspaceConfigPath(), { force: true });
     expect((await check(newRun().id, 'jest')).output).toBe('ORIGINAL');
     writeFileSync(workspaceConfigPath(), JSON.stringify({ version: 1, systemPrompt: 'Write commit messages in Conventional Commits format.' }));

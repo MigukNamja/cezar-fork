@@ -68,11 +68,19 @@ process.env.TMPDIR = process.env.TMP = process.env.TEMP = realpathSync(tmpdir())
 // commit into a gpg round-trip (~0.35s) and pushes git-heavy cases past the 5s timeout
 // under parallel load. Signing is irrelevant to every fixture, so switch it off here —
 // injected through git's env config, so no global or repo config file is touched.
-if (!process.env.GIT_CONFIG_COUNT) {
-  process.env.GIT_CONFIG_COUNT = '1'
-  process.env.GIT_CONFIG_KEY_0 = 'commit.gpgsign'
-  process.env.GIT_CONFIG_VALUE_0 = 'false'
+// An inherited git env config (a sandbox's `url.*.insteadOf` proxy rewrites, its credential helper)
+// and the system gitconfig would rewrite the remote URLs the fixtures assert on, so both are dropped.
+for (const name of Object.keys(process.env)) {
+  if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(name)) delete process.env[name]
 }
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_COUNT = '1'
+process.env.GIT_CONFIG_KEY_0 = 'commit.gpgsign'
+process.env.GIT_CONFIG_VALUE_0 = 'false'
+
+// `NODE_USE_ENV_PROXY` makes every spawned node child print undici's experimental-proxy warning to
+// stderr, which cases that spawn node assert is empty. No case talks to a proxy.
+delete process.env.NODE_USE_ENV_PROXY
 
 // Fixtures under `tmpdir()` that are deliberately NOT repositories must stay that way when the
 // temp dir itself sits inside a checkout — a cezar task points TMPDIR into the repo's
