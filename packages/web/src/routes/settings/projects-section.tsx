@@ -263,7 +263,7 @@ function RegistryTable({ registry, workspaceMax }: { registry: ProjectsResponse;
               <col style={{ width: '180px' }} />
               <col style={{ width: '160px' }} />
               <col style={{ width: '72px' }} />
-              <col style={{ width: '150px' }} />
+              <col style={{ width: '216px' }} />
             </colgroup>
             <thead>
               <tr className="border-b border-border text-left text-label text-soft-foreground">
@@ -374,7 +374,8 @@ function ProjectRow({
       <td className="px-3 py-2 tabular-nums text-soft-foreground">
         {project.unregistered ? '—' : shortDate(project.addedAt)}
       </td>
-      <td className="px-3 py-2 text-right whitespace-nowrap">
+      <td className="px-3 py-2 text-right">
+        <div data-slot="project-actions" className="flex flex-wrap items-center justify-end gap-1">
         {/* Into the project's own settings (unified settings, spec 2026-10-13). An EXPLICIT
             `/p/<id>` path — this pane renders outside every project scope, so the scoped Link
             would have nothing to prefix with. Neither a missing project (its panes all 409) nor
@@ -416,6 +417,7 @@ function ProjectRow({
             </Button>
           </DisabledReason>
         )}
+        </div>
       </td>
     </tr>
   )
