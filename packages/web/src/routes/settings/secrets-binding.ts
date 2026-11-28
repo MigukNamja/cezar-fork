@@ -63,3 +63,20 @@ export const FILE_KEY_PROXY_NOTE =
 
 export const READ_ONLY_NOTE =
   'This list is a read-only copy written by the host. Add, change or remove secrets with `cezar secrets` on the host; values and keys never enter this container.'
+
+const shellQuote = (text: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`)
+
+const scopeFlags = (scope: 'project' | 'workspace', hostRoot?: string) =>
+  scope === 'workspace' ? ' --workspace' : ` --repo ${hostRoot ? shellQuote(hostRoot) : '<project folder on the host>'}`
+
+export function setCommand(scope: 'project' | 'workspace', hostRoot: string | undefined, name: string, binding?: SecretBinding): string {
+  const target = binding
+    ? ` --audience proxy --host ${binding.hosts.join(',')} --header ${binding.header} --scheme ${binding.scheme}${binding.sentinel ? ` --sentinel ${binding.sentinel}` : ''}`
+    : ' --audience proxy --host <host> --header Authorization --scheme bearer'
+  return `cezar secrets set ${name}${scopeFlags(scope, hostRoot)}${target}`
+}
+
+export const unsetCommand = (scope: 'project' | 'workspace', hostRoot: string | undefined, name: string) =>
+  `cezar secrets unset ${name}${scopeFlags(scope, hostRoot)}`
+
+export const COMMAND_STDIN_NOTE = 'Run on the host, not here. set reads the value from stdin, so pipe or type it there; it never goes through this page.'

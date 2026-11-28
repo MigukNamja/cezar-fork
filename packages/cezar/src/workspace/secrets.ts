@@ -17,7 +17,7 @@ import {
 } from '@open-mercato/cezar-contract';
 import { assertCezarHomeWriteIsSandboxed, cezarHomeDir } from '../paths.ts';
 import { PROJECT_ID_RE } from './config.ts';
-import { entriesIn, readSecretsExport, SECRETS_EXPORT_ENV, type SecretsExport } from './secrets-export.ts';
+import { entriesIn, rootIn, readSecretsExport, SECRETS_EXPORT_ENV, type SecretsExport } from './secrets-export.ts';
 import { keychainStatus, KEYCHAIN_ACCOUNT, type DataKeyring } from './secret-keyring.ts';
 
 /**
@@ -188,11 +188,12 @@ export class SecretStore {
   }
 
   /** Stored entries, sorted by name. Absent or unreadable storage is an empty list, never a throw. */
-  async list(scope: SecretScopeRef): Promise<{ secrets: SecretEntry[]; skipped?: string; readOnly?: true; exportedAt?: string }> {
+  async list(scope: SecretScopeRef): Promise<{ secrets: SecretEntry[]; skipped?: string; readOnly?: true; exportedAt?: string; hostRoot?: string }> {
     if (this.exportFile) {
       try {
         const exported = await readSecretsExport(this.exportFile);
-        return { secrets: entriesIn(exported, scope), readOnly: true, exportedAt: exported.exportedAt };
+        const hostRoot = rootIn(exported, scope);
+        return { secrets: entriesIn(exported, scope), readOnly: true, exportedAt: exported.exportedAt, ...(hostRoot ? { hostRoot } : {}) };
       } catch (error) {
         return { secrets: [], skipped: (error as Error).message, readOnly: true };
       }
@@ -396,7 +397,10 @@ export class SecretStore {
         .filter(([secret]) => !secretNameIssue(secret))
         .map(([secret, entry]) => ({ name: secret, audiences: entry.audiences, updatedAt: entry.updatedAt, ...(entry.binding ? { binding: entry.binding } : {}) }));
       if (id === 'workspace') exported.workspace = entries;
-      else if (PROJECT_ID_RE.test(id)) exported.projects[id] = entries;
+      else if (PROJECT_ID_RE.test(id)) {
+        exported.projects[id] = entries;
+        if (file.root) exported.roots = { ...exported.roots, [id]: file.root };
+      }
     }
     return exported;
   }

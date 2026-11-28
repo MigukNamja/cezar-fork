@@ -14,7 +14,7 @@ import { toast } from '@/components/ui/toaster'
 import { LoadingState, RowsSkeleton } from '@/components/loading-state'
 import { CardNote, FormRow, SettingsCard } from './form-row'
 import {
-  EMPTY_BINDING_FIELDS, FILE_KEY_PROXY_NOTE, READ_ONLY_NOTE, bindingSummary, fieldsOf, keyBackendNote, parseBinding, usageSummary,
+  COMMAND_STDIN_NOTE, EMPTY_BINDING_FIELDS, FILE_KEY_PROXY_NOTE, READ_ONLY_NOTE, bindingSummary, fieldsOf, keyBackendNote, parseBinding, setCommand, unsetCommand, usageSummary,
   type BindingFields,
 } from './secrets-binding'
 import { SecretBindingFields } from './secrets-binding-fields'
@@ -83,6 +83,7 @@ function SecretsSection({ scope, list, save, remove, invalidate }: SecretsSectio
     : 'Values shared by every project on this machine — a key cezar’s own features use, a token every project’s checks need. A project secret of the same name wins. Each is sent only to the hosts you name, through the proxy, and never reaches an agent session.'
   const secrets = list.data?.secrets ?? []
   const readOnly = list.data?.readOnly === true
+  const hostRoot = list.data?.hostRoot
 
   return (
     <div className="flex w-full flex-col gap-5" data-slot="secrets-settings" data-scope={scope}>
@@ -90,6 +91,9 @@ function SecretsSection({ scope, list, save, remove, invalidate }: SecretsSectio
         {list.isPending ? <LoadingState label="Loading secrets…" className="p-4"><RowsSkeleton rows={2} /></LoadingState> : null}
         {list.isError ? <p role="alert" className="px-4 py-3 text-ui text-danger">{list.error?.message}</p> : null}
         {readOnly ? <CardNote slot="secrets-readonly">{READ_ONLY_NOTE}{list.data?.exportedAt ? ` Exported ${list.data.exportedAt}.` : ''}</CardNote> : null}
+        {readOnly && list.data ? <CardNote slot="secrets-add-command">
+          {COMMAND_STDIN_NOTE} To add one: <code className="font-mono break-all" data-slot="secret-add-command">{setCommand(scope, hostRoot, '<NAME>')}</code>
+        </CardNote> : null}
         {list.data && secrets.length === 0 && !readOnly ? <CardNote slot="secrets-empty">
           No secrets stored. Already have run-pi-in-colima credentials in ~/.sandcastle-secrets? Run <code className="font-mono">cezar secrets import-sandcastle{scope === 'workspace' ? ' --workspace' : ''}</code> in a terminal (a dry run until you add <code className="font-mono">--apply</code>).
         </CardNote> : null}
@@ -100,7 +104,7 @@ function SecretsSection({ scope, list, save, remove, invalidate }: SecretsSectio
                 <tr className="border-b border-border text-left text-label text-soft-foreground">
                   <th scope="col" className="px-4 py-2 font-medium">Name</th>
                   <th scope="col" className="px-4 py-2 font-medium">Sent to</th>
-                  {readOnly ? null : <th scope="col" className="px-4 py-2 text-right font-medium"><span className="sr-only">Actions</span></th>}
+                  {readOnly ? <th scope="col" className="px-4 py-2 font-medium">Host commands</th> : <th scope="col" className="px-4 py-2 text-right font-medium"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
               <tbody>
@@ -112,7 +116,10 @@ function SecretsSection({ scope, list, save, remove, invalidate }: SecretsSectio
                         ? <span className="font-mono text-meta" data-slot="secret-binding">{bindingSummary(stored.binding)}</span>
                         : usageSummary(stored.audiences)}
                     </td>
-                    {readOnly ? null : <td className="px-4 py-2 text-right whitespace-nowrap">
+                    {readOnly ? <td className="px-4 py-2" data-slot="secret-commands">
+                      <code className="block font-mono text-meta break-all" data-slot="secret-set-command">{setCommand(scope, hostRoot, stored.name, stored.binding)}</code>
+                      <code className="block font-mono text-meta break-all" data-slot="secret-unset-command">{unsetCommand(scope, hostRoot, stored.name)}</code>
+                    </td> : <td className="px-4 py-2 text-right whitespace-nowrap">
                       <Button variant="ghost" size="xs" aria-label={stored.binding ? `Edit ${stored.name}` : `Convert ${stored.name} to a proxy secret`} onClick={() => startEdit(stored)}>
                         <PencilIcon /> {stored.binding ? 'Edit' : 'Convert'}
                       </Button>

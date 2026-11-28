@@ -16,8 +16,13 @@ export const secretsExportSchema = z.object({
   exportedAt: z.string(),
   workspace: z.array(secretEntrySchema),
   projects: z.record(z.string(), z.array(secretEntrySchema)),
+  roots: z.record(z.string(), z.string()).optional(),
 }).strict();
 export type SecretsExport = z.infer<typeof secretsExportSchema>;
+
+export function rootIn(exported: SecretsExport, scope: { kind: 'workspace' } | { kind: 'project'; projectId: string }): string | undefined {
+  return scope.kind === 'project' ? exported.roots?.[scope.projectId] : undefined;
+}
 
 export function entriesIn(exported: SecretsExport, scope: { kind: 'workspace' } | { kind: 'project'; projectId: string }): SecretEntry[] {
   const entries = scope.kind === 'workspace' ? exported.workspace : (exported.projects[scope.projectId] ?? []);

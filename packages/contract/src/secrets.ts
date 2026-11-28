@@ -176,6 +176,8 @@ export const secretsListSchema = z.object({
   readOnly: z.boolean().optional(),
   /** When the host wrote the export this list reads. */
   exportedAt: z.string().optional(),
+  /** The project's folder on the host, from the export, for the host command the page shows. */
+  hostRoot: z.string().optional(),
 });
 export type SecretsList = z.infer<typeof secretsListSchema>;
 

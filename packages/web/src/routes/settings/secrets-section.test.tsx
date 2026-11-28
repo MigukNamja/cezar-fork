@@ -15,13 +15,13 @@ const DEFAULT: Stored[] = [
   { name: 'STAGING_TOKEN', audiences: ['checks', 'cezar'], updatedAt: '2026-10-10T00:00:00Z' },
 ]
 
-function setup(options: { secrets?: Stored[]; putStatus?: number; keyBackend?: 'keychain' | 'file'; scope?: 'project' | 'workspace'; skipped?: string; readOnly?: boolean } = {}) {
-  const { secrets = DEFAULT, putStatus = 204, keyBackend = 'keychain', scope = 'project', skipped, readOnly = false } = options
+function setup(options: { secrets?: Stored[]; putStatus?: number; hostRoot?: string; keyBackend?: 'keychain' | 'file'; scope?: 'project' | 'workspace'; skipped?: string; readOnly?: boolean } = {}) {
+  const { secrets = DEFAULT, putStatus = 204, keyBackend = 'keychain', scope = 'project', skipped, readOnly = false, hostRoot } = options
   const calls: { method: string; url: string; body?: string }[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     calls.push({ method, url: String(input), body: typeof init?.body === 'string' ? init.body : undefined })
-    if (method === 'GET') return new Response(JSON.stringify({ secrets, keyBackend, ...(skipped ? { skipped } : {}), ...(readOnly ? { readOnly: true } : {}) }), { status: 200 })
+    if (method === 'GET') return new Response(JSON.stringify({ secrets, keyBackend, ...(skipped ? { skipped } : {}), ...(readOnly ? { readOnly: true } : {}), ...(hostRoot ? { hostRoot } : {}) }), { status: 200 })
     if (method === 'PUT' && putStatus !== 204) return new Response(JSON.stringify({ error: 'storage failed' }), { status: putStatus })
     return new Response(null, { status: 204 })
   }))
@@ -47,10 +47,47 @@ describe('Secrets settings', () => {
     setup({ readOnly: true })
     await screen.findByText('OPENAI_API_KEY')
     expect(screen.getByText(/read-only copy written by the host/)).toBeTruthy()
-    expect(screen.getByText(/cezar secrets/)).toBeTruthy()
+    expect(screen.getByText(/Add, change or remove secrets with/)).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
     expect(screen.queryByLabelText('Value')).toBeNull()
     expect(screen.queryByText(/keychain/)).toBeNull()
+  })
+
+  it('shows the host set and unset commands per row, with the real folder and stored binding, and no value', async () => {
+    setup({
+      readOnly: true,
+      hostRoot: "/Users/me/my project's",
+      secrets: [
+        { name: 'GH', audiences: ['proxy'], updatedAt: '', binding: { hosts: ['api.github.com', 'github.com'], header: 'Authorization', scheme: 'basic', sentinel: 'GH_TOKEN' } },
+        { name: 'OLD', audiences: ['checks'], updatedAt: '' },
+      ],
+    })
+    await screen.findByText('GH')
+    const set = document.querySelectorAll('[data-slot="secret-set-command"]')
+    const unset = document.querySelectorAll('[data-slot="secret-unset-command"]')
+    expect(set[0]?.textContent).toBe("cezar secrets set GH --repo '/Users/me/my project'\\''s' --audience proxy --host api.github.com,github.com --header Authorization --scheme basic --sentinel GH_TOKEN")
+    expect(unset[0]?.textContent).toBe("cezar secrets unset GH --repo '/Users/me/my project'\\''s'")
+    expect(set[1]?.textContent).toContain('cezar secrets set OLD --repo')
+    expect(document.querySelector('[data-slot="secret-add-command"]')?.textContent).toContain('cezar secrets set <NAME> --repo')
+    expect(screen.getByText(/reads the value from stdin/)).toBeTruthy()
+    expect(screen.queryByLabelText('Value')).toBeNull()
+  })
+
+  it('names the workspace scope in the host commands and a placeholder when the folder is unknown', async () => {
+    setup({ readOnly: true, scope: 'workspace' })
+    await screen.findByText('OPENAI_API_KEY')
+    expect(document.querySelector('[data-slot="secret-unset-command"]')?.textContent).toBe('cezar secrets unset OPENAI_API_KEY --workspace')
+    cleanup()
+    setup({ readOnly: true })
+    await screen.findByText('OPENAI_API_KEY')
+    expect(document.querySelector('[data-slot="secret-unset-command"]')?.textContent).toContain('--repo <project folder on the host>')
+  })
+
+  it('shows no host commands on a writable page', async () => {
+    setup()
+    await screen.findByText('OPENAI_API_KEY')
+    expect(document.querySelector('[data-slot="secret-commands"]')).toBeNull()
+    expect(document.querySelector('[data-slot="secret-add-command"]')).toBeNull()
   })
 
   it('says why listed secrets cannot be read', async () => {

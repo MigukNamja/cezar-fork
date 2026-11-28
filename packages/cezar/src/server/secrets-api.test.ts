@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,6 +171,8 @@ describe('secrets API (spec 2026-10-10-project-secrets-vault-options)', () => {
     const project = secretsListSchema.parse(await (await apiRequest(mirror, '/api/v1/secrets')).json());
     expect(project.readOnly).toBe(true);
     expect(project.secrets.map((s) => s.name)).toEqual(['E2E_KEY']);
+    expect(project.hostRoot).toBe(realpathSync(root));
+    expect(exported).not.toContain('secret-value-123');
     const workspace = secretsListSchema.parse(await (await apiRequest(mirror, '/api/v1/workspace/secrets')).json());
     expect(workspace.secrets[0]?.binding?.hosts).toEqual(['api.example.com']);
 

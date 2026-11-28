@@ -7602,6 +7602,7 @@ export function createAppParts(deps: ServerDeps) {
       ...(listed.skipped ? { skipped: listed.skipped } : {}),
       ...(listed.readOnly ? { readOnly: true } : {}),
       ...(listed.exportedAt ? { exportedAt: listed.exportedAt } : {}),
+      ...(listed.hostRoot ? { hostRoot: listed.hostRoot } : {}),
     };
   };
   // Fork issue #5: against a host's metadata export a route cannot write, and the refusal needs no key.
