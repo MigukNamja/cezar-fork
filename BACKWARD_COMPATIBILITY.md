@@ -782,6 +782,11 @@ unknown ui-state keys. It does not touch per-repo files.
 - **Additive, default off**: a comma-separated list of extra tool names appended to pi's
   `--tools` allowlist, so extension tools such as `ask_advisor` stay visible under a
   restricted run. Unset, or when no allowlist is passed, argv is unchanged.
+  Verified with pi 1.7.0 for the user's advisor and subagent extensions:
+  `CEZ_PI_EXTRA_TOOLS=ask_advisor,record_advisor_outcome,subagent`. Subagents are separate
+  `pi` processes using their own agent definitions' tools, not the parent run's allowlist;
+  keep `agentScope` at its `user` default, since the project-agent confirmation prompt is
+  an extension UI request the runner does not answer.
 
 ## Automations — results reach the manager chat, 2026-11-12
 
