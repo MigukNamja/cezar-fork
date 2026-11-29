@@ -777,6 +777,12 @@ unknown ui-state keys. It does not touch per-repo files.
 - **Cockpit**: the manager agent picker no longer offers Codex. Stored managers keep their
   `runner: 'codex'` pin and show the refusal in their chat until it is changed.
 
+## Pi runner — `CEZ_PI_EXTRA_TOOLS` (fork), 2026-11-29
+
+- **Additive, default off**: a comma-separated list of extra tool names appended to pi's
+  `--tools` allowlist, so extension tools such as `ask_advisor` stay visible under a
+  restricted run. Unset, or when no allowlist is passed, argv is unchanged.
+
 ## Automations — results reach the manager chat, 2026-11-12
 
 - **Additive**: the definition gains an optional `report: {managerId, mode}` (`mode`:

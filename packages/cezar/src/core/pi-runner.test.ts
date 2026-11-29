@@ -133,6 +133,13 @@ describe('pi RPC argv', () => {
     ).toEqual(['--mode', 'rpc', '--tools', 'read']);
   });
 
+  it('re-admits extension tools named in CEZ_PI_EXTRA_TOOLS, only under an allowlist', () => {
+    const spec = { cwd: '/repo', userPrompt: 'task', allowedTools: ['Read'] };
+    const env = { CEZ_PI_EXTRA_TOOLS: 'ask_advisor, record_advisor_outcome,read' };
+    expect(buildPiArgs(spec, env)).toEqual(['--mode', 'rpc', '--tools', 'read,ask_advisor,record_advisor_outcome']);
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task' }, env)).toEqual(['--mode', 'rpc']);
+  });
+
   it('keeps bash under an allowlist only when CEZ_PI_SANDBOX_BASH is 1', () => {
     const spec = { cwd: '/repo', userPrompt: 'task', allowedTools: ['Read', 'Bash'], bashAllowlist: ['npm test'] };
     expect(buildPiArgs(spec, { CEZ_PI_SANDBOX_BASH: '1' })).toEqual(['--mode', 'rpc', '--tools', 'read,bash']);
