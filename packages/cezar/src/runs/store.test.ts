@@ -1327,8 +1327,8 @@ describe('RunStore — referenced-issue discovery (spec 2026-07-21-report-ref-di
     return { store, run };
   };
 
-  it('adopts a single issue link and seeds issueNumber', () => {
-    const { store, run } = freshRun();
+  it('adopts a single issue link the task prompt names and seeds issueNumber', () => {
+    const { store, run } = freshRun('Work on #433');
     store.appendEvent(run.id, {
       type: 'result',
       result: 'Fixing https://github.com/open-mercato/cezar/issues/433 now.',
@@ -1338,30 +1338,30 @@ describe('RunStore — referenced-issue discovery (spec 2026-07-21-report-ref-di
     expect(loaded?.issueNumber).toBe(433);
   });
 
-  it('keeps issue links from tool output display-only until the agent names them', () => {
-    const { store, run } = freshRun();
-    const issueUrl = 'https://github.com/open-mercato/cezar/issues/99';
-    store.appendEvent(run.id, {
-      type: 'item.completed',
-      item: {
-        kind: 'tool',
-        id: 't1',
-        name: 'Bash',
-        toolKind: 'execute',
-        title: 'Ran gh pr view',
-        status: 'completed',
-        input: { command: 'gh pr view 1' },
-        output: `PR body: Fixes ${issueUrl}`,
-      },
-    });
-    expect(store.getRun(run.id)?.referencedIssueUrl).toBe(issueUrl);
-    expect(store.getRun(run.id)?.issueNumber).toBeUndefined();
-
+  it('ignores a lone issue link the task never names and no marker declares (#1224)', () => {
+    const { store, run } = freshRun('diagnosing failures');
     store.appendEvent(run.id, {
       type: 'result',
-      result: `This run is about ${issueUrl}.`,
+      result: 'Read https://github.com/open-mercato/cezar/issues/1183 for context.',
     });
-    expect(store.getRun(run.id)?.issueNumber).toBe(99);
+    const loaded = store.getRun(run.id);
+    expect(loaded?.referencedIssueCandidates).toEqual([
+      'https://github.com/open-mercato/cezar/issues/1183',
+    ]);
+    expect(loaded?.referencedIssueUrl).toBeUndefined();
+    expect(loaded?.issueNumber).toBeUndefined();
+  });
+
+  it('still adopts a lone issue link a CEZ:ISSUE marker declares', () => {
+    const { store, run } = freshRun('diagnosing failures');
+    store.appendEvent(run.id, {
+      type: 'result',
+      result: 'Read https://github.com/open-mercato/cezar/issues/1183 for context.',
+    });
+    store.applyMarkerRefs(run.id, { issue: 1183 });
+    expect(store.getRun(run.id)?.referencedIssueUrl).toBe(
+      'https://github.com/open-mercato/cezar/issues/1183',
+    );
   });
 
   it('seeds an issue link while the run is still queued', () => {
@@ -1373,7 +1373,7 @@ describe('RunStore — referenced-issue discovery (spec 2026-07-21-report-ref-di
   });
 
   it('tracks issues independently of a created PR', () => {
-    const { store, run } = freshRun();
+    const { store, run } = freshRun('close #7');
     store.appendEvent(run.id, {
       type: 'result',
       result:
@@ -1404,7 +1404,7 @@ describe('RunStore — referenced-issue discovery (spec 2026-07-21-report-ref-di
   });
 
   it('ambiguity clears the chip and takes back the number the janitor seeded', () => {
-    const { store: firstStore, run } = freshRun();
+    const { store: firstStore, run } = freshRun('compare issues 1 and 2');
     firstStore.appendEvent(run.id, {
       type: 'result',
       result: 'See https://github.com/open-mercato/cezar/issues/1',

@@ -900,16 +900,22 @@ function resolveReferencedRef(
   task: string,
   declared?: number,
   handle?: RepoHandle | null,
+  requireNamed = false,
 ): string | undefined {
-  const resolved = resolveCandidate(candidates, task, declared);
+  const resolved = resolveCandidate(candidates, task, declared, requireNamed);
   if (resolved === undefined) return undefined;
   return isRepoScopedRef(resolved, task, handle) ? resolved : undefined;
 }
 
 /** The pre-#945 resolution rule, unchanged — see `resolveReferencedRef` for the contract. */
-function resolveCandidate(candidates: string[], task: string, declared?: number): string | undefined {
+function resolveCandidate(
+  candidates: string[],
+  task: string,
+  declared?: number,
+  requireNamed = false,
+): string | undefined {
   if (declared !== undefined) return candidates.find((url) => url.endsWith(`/${declared}`));
-  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 1 && !requireNamed) return candidates[0];
   const named = candidates.filter((url) => {
     const num = url.split('/').pop() ?? '';
     // `\d` boundaries only: they reject `170` inside `4170` yet still match a
@@ -2229,6 +2235,7 @@ export class RunStore extends EventEmitter {
       run.task,
       run.markerRefs?.issue,
       this.repoHandle,
+      true,
     );
     let numberChanged = false;
     if (run.markerRefs?.issue === undefined && ISSUE_URL_RE.test(seedHaystack)) {
