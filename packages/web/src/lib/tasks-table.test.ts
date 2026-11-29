@@ -518,6 +518,14 @@ describe('taskReferences', () => {
 })
 
 describe('taskIssueUrl', () => {
+  it('shows the owned issue, not a stray referenced one', () => {
+    expect(
+      taskIssueUrl(run({ issueNumber: 1182, referencedIssueUrl: 'https://github.com/o/r/issues/1183' }), 'https://github.com/o/r'),
+    ).toBe('https://github.com/o/r/issues/1182')
+  })
+  it('shows nothing when the run has no issue and no referenced link', () => {
+    expect(taskIssueUrl(run({}), 'https://github.com/o/r')).toBeUndefined()
+  })
   it('returns the discovered issue URL for display', () => {
     expect(taskIssueUrl(run({ referencedIssueUrl: 'https://github.com/o/r/issues/544' }))).toBe(
       'https://github.com/o/r/issues/544',

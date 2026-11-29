@@ -211,14 +211,18 @@ function prUrls(run: TaskReferenceInput): string[] {
  * authority a *synthesized* link may be built on. Callers without it get today's behavior:
  * a discovered URL or nothing. */
 export function taskIssueUrl(run: TaskReferenceInput, repoBase?: string): string | undefined {
-  if (run.referencedIssueUrl) return run.referencedIssueUrl
+  // #1216: a lone stray link scraped from the transcript must not displace the issue the run owns.
+  const owned = run.markerRefs?.issue ?? run.issueNumber
+  if (run.referencedIssueUrl && (!owned || run.referencedIssueUrl.endsWith(`/${owned}`))) {
+    return run.referencedIssueUrl
+  }
   // #526: an issue-subject run (om-prepare-issue) knows its issue number from the CEZ:ISSUE
   // marker even when no full `…/issues/N` link was ever scanned into referencedIssueUrl.
   // Synthesize the link from the PROJECT's repo only — never from `referenced*Candidates` or
   // `referenced*Url`, which are transcript scrapings that routinely name other repositories:
   // `CEZ:ISSUE=524` beside an incidental `github.com/other/repo/pull/1` would rebuild the exact
   // wrong-link defect #526 exists to kill, just pointing at an issue instead of a PR.
-  const number = run.markerRefs?.issue ?? run.issueNumber
+  const number = owned
   if (!number || !repoBase) return undefined
   // #819: the `?? run.issueNumber` fallback is the door #526 left open. `markerRefs.issue` is
   // agent-declared and this project's, but `issueNumber` also arrives from the auto-namer, which
