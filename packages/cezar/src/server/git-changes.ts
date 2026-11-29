@@ -296,10 +296,10 @@ export async function collectChanges(
   let scratchIndex: string | undefined;
   try {
     if (opts.intentToAdd === false) {
-      scratchIndex = join(tmpdir(), `cez-scratch-index-${process.pid}-${scratchSeq++}`);
+      const seeded = await seedScratchIndex(dir);
+      if (!seeded.ok) return { ok: false, error: seeded.error };
+      scratchIndex = seeded.path;
       env = { GIT_INDEX_FILE: scratchIndex };
-      await git(dir, ['read-tree', 'HEAD'], env); // seed with tracked files; harmless if no HEAD
-      await git(dir, ['add', '-N', '.'], env);
     } else {
       await git(dir, ['add', '-N', '.']);
     }
@@ -347,6 +347,27 @@ export async function collectChanges(
   } finally {
     if (scratchIndex) rmSync(scratchIndex, { force: true });
   }
+}
+
+/** Seed a scratch index from HEAD plus intent-to-add, in the git dir first (os.tmpdir() can be
+ *  a full tmpfs, #1188). A failed seed is an error: diffing an empty index lists every file deleted. */
+async function seedScratchIndex(
+  dir: string,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const gitDir = await git(dir, ['rev-parse', '--absolute-git-dir']);
+  const homes = [...(gitDir.ok ? [gitDir.stdout.trim()] : []), tmpdir()];
+  const headExists = (await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok;
+  let error = 'could not build a scratch index';
+  for (const home of homes) {
+    const path = join(home, `cez-scratch-index-${process.pid}-${scratchSeq++}`);
+    const env = { GIT_INDEX_FILE: path };
+    const read = headExists ? await git(dir, ['read-tree', 'HEAD'], env) : undefined;
+    const added = read && !read.ok ? read : await git(dir, ['add', '-N', '.'], env);
+    if (added.ok) return { ok: true, path };
+    error = gitReason(added, error);
+    rmSync(path, { force: true });
+  }
+  return { ok: false, error };
 }
 
 /** Monotonic suffix for scratch index files, so concurrent /api/repo/changes calls never share

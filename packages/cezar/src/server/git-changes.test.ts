@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
@@ -274,6 +274,39 @@ describe('collectChanges — structured diff vs base', () => {
     const withAdd = await collectChanges(dir, 'main');
     expect(withAdd.ok).toBe(true);
     if (withAdd.ok) expect(withAdd.changes.files.some((f) => f.path === 'untracked.txt')).toBe(true);
+  });
+
+  it('intentToAdd:false survives an unusable os.tmpdir() by seeding in the git dir (#1188)', async () => {
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+    writeFileSync(join(dir, 'untracked.txt'), 'new\n');
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = join(dir, 'no-such-dir');
+    try {
+      const result = await collectChanges(dir, 'main', { intentToAdd: false });
+      expect(result.ok && result.changes.files.map((f) => f.path)).toEqual(['untracked.txt']);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('intentToAdd:false errors instead of listing every file deleted when no scratch index is writable (#1188)', async () => {
+    writeFileSync(join(dir, 'tracked.txt'), 'a\n');
+    g(dir, 'add', '-A');
+    g(dir, 'commit', '-m', 'base');
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = join(dir, 'no-such-dir');
+    chmodSync(join(dir, '.git'), 0o555);
+    try {
+      const result = await collectChanges(dir, 'main', { intentToAdd: false });
+      expect(result.ok).toBe(false);
+    } finally {
+      chmodSync(join(dir, '.git'), 0o755);
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
   });
 
   it('intentToAdd:false leaves the real index untouched on a repointed HEAD too', async () => {
