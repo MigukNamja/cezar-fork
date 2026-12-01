@@ -266,7 +266,29 @@ function mapMessageEnd(value: Record<string, unknown>, state: PiUiMapperState): 
   if (!usage) return { events: [], state: next };
   return {
     events: [usage],
-    state: { ...next, turnUsage: usage.usage, turnCostUsd: usage.costUsd ?? null },
+    state: {
+      ...next,
+      turnUsage: addUsage(state.turnUsage, usage.usage),
+      turnCostUsd: addCost(state.turnCostUsd, usage.costUsd),
+    },
+  };
+}
+
+function addCost(a: number | null, b: number | undefined): number | null {
+  return b === undefined ? a : (a ?? 0) + b;
+}
+
+function addUsage(a: TokenUsage | null, b: TokenUsage): TokenUsage {
+  if (!a) return b;
+  const opt = (x?: number, y?: number): number | undefined => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
+  const cacheRead = opt(a.cacheRead, b.cacheRead);
+  const cacheWrite = opt(a.cacheWrite, b.cacheWrite);
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    total: a.total + b.total,
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
   };
 }
 

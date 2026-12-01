@@ -194,4 +194,32 @@ describe('pi RPC → v2 golden fixture', () => {
     expect(settled.state.textByItem).toHaveLength(0);
     expect(settled.state.tools).toHaveLength(0);
   });
+
+  it('sums usage and cost across every assistant message of a turn', () => {
+    let state = piTurnStarted(createPiUiState()).state;
+    const events: UiEvent[] = [];
+    const push = (value: unknown): void => {
+      const mapped = mapPiRpcMessage(value, state);
+      state = mapped.state;
+      events.push(...mapped.events);
+    };
+    const message = (input: number, output: number, cacheRead: number, cacheWrite: number, cost: number) => ({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        usage: { input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite, cost: { total: cost } },
+      },
+    });
+
+    push(message(2, 300, 1000, 500, 0.04));
+    push(message(1, 200, 9000, 0, 0.03));
+    push(message(1, 177, 20000, 0, 0.03));
+    push({ type: 'agent_settled' });
+
+    const completed = events.find((event) => event.type === 'turn.completed');
+    expect(completed).toMatchObject({
+      usage: { input: 4, output: 677, cacheRead: 30000, cacheWrite: 500, total: 31181 },
+    });
+    expect(completed?.type === 'turn.completed' ? completed.costUsd : undefined).toBeCloseTo(0.1, 10);
+  });
 });

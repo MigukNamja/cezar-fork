@@ -1,4 +1,5 @@
 import type { StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
+import { inputWithCache } from '../core/usage-input.ts';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
@@ -10076,7 +10077,7 @@ export class RunManager {
 
     if (event.type !== 'turn.completed') return;
     if (!invocation.startedTurns.has(event.turnId) || invocation.recordedTurns.has(event.turnId)) return;
-    const input = event.usage?.input;
+    const input = event.usage ? inputWithCache(event.usage) : undefined;
     const output = event.usage?.output;
     if (
       typeof input !== 'number' ||

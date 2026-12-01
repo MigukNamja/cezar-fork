@@ -16,7 +16,7 @@ function exactTokens(value: number | undefined): string {
 }
 
 export function directionalUsageLabel(inputTokens?: number, outputTokens?: number): string {
-  return `Input tokens: ${exactTokens(inputTokens)}; output tokens: ${exactTokens(outputTokens)}`
+  return `Input tokens (including cache reads and writes): ${exactTokens(inputTokens)}; output tokens: ${exactTokens(outputTokens)}`
 }
 
 export function directionalUsageText(
@@ -43,6 +43,7 @@ export function DirectionalUsage({
     <span
       data-slot="directional-usage"
       aria-label={directionalUsageLabel(inputTokens, outputTokens)}
+      title={directionalUsageLabel(inputTokens, outputTokens)}
       className={cn('font-mono tabular-nums', className)}
     >
       {directionalUsageText(inputTokens, outputTokens, variant)}
