@@ -8275,6 +8275,9 @@ export class RunManager {
         if (ok) {
           this.finishStep(runId, node.id, 'done', undefined, emit);
           port = 'pass';
+        } else if (node.decision && exitCode === 1) {
+          this.finishStep(runId, node.id, 'skipped', undefined, emit);
+          port = 'fail';
         } else {
           // The output goes into the next agent prompt — to the agent's model provider — so it is
           // scrubbed like an event is: host secrets, this run's registered secrets (project
@@ -11732,7 +11735,7 @@ export class RunManager {
   private finishStep(
     runId: string,
     stepId: string,
-    status: 'done' | 'failed',
+    status: 'done' | 'failed' | 'skipped',
     error: string | undefined,
     emit: (event: { type: string; stepId?: string; [k: string]: unknown }) => void,
     extra?: { idleClosed?: true },

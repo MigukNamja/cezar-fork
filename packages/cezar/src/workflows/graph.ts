@@ -79,6 +79,10 @@ export const graphNodeSchema = z.discriminatedUnion('type', [
     retryOn: z.array(z.number().int().positive()).optional(),
     /** The secrets this command may read (see `workflowStepSchema.secrets`). */
     secrets: stepSecretsSchema.optional(),
+    /** The command is a routing question: exit 1 is the answer "no", not a failure. The `fail`
+     *  edge is still taken, but the step ends `skipped` (neutral) and its output stays out of
+     *  the next agent prompt. Any other non-zero exit is a real failure. */
+    decision: z.boolean().optional(),
   }),
   // ---- phase 1c: nodes cezar executes itself (no agent session) ----
   /** Pause for the user's approve / reject (an ask card with two options). */

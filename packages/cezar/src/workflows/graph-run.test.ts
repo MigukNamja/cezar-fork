@@ -127,6 +127,30 @@ describe('graph workflows run through RunManager', () => {
     expect(final.steps.find((s) => s.id === 'fix')?.iterations).toBe(2);
   }, 30_000);
 
+  it('renders a decision check answering no as skipped, keeps its edge, and fails on any other exit', async () => {
+    const flow = (cmd: string): WorkflowGraph => ({
+      nodes: [
+        { id: 'start', type: 'start' },
+        { id: 'ask', type: 'check', command: cmd, decision: true },
+        { id: 'yes', type: 'end', status: 'success' },
+        { id: 'no', type: 'check', command: 'true' },
+        { id: 'ok', type: 'end', status: 'success' },
+      ],
+      edges: [
+        { from: 'start', to: 'ask' },
+        { from: 'ask.pass', to: 'yes' },
+        { from: 'ask.fail', to: 'no' },
+        { from: 'no.pass', to: 'ok' },
+      ],
+    });
+    const answered = await settle(manager.startRun(def(flow('echo not done; exit 1')), { task: 't', worktree: false }).id);
+    expect(answered.status).not.toBe('failed');
+    expect(answered.steps.map((s) => [s.id, s.status])).toEqual([['ask', 'skipped'], ['no', 'done']]);
+    expect(answered.graphState?.taken).toContain('ask.fail->no');
+    const broken = await settle(manager.startRun(def(flow('exit 2')), { task: 't', worktree: false }).id);
+    expect(broken.steps.find((s) => s.id === 'ask')?.status).toBe('failed');
+  }, 30_000);
+
   const REVIEW_FLOW = (reviewPrompt: string): WorkflowGraph => ({
     nodes: [
       { id: 'start', type: 'start' },
