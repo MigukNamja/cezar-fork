@@ -203,8 +203,27 @@ describe('RunManager directional usage accounting', () => {
       inputTokens: 8,
       outputTokens: 2,
     });
-    expect(store.getRun(run.id)?.inputTokens).toBeUndefined();
-    expect(store.getRun(run.id)?.outputTokens).toBeUndefined();
+    expect(store.getRun(run.id)).toMatchObject({ inputTokens: 8, outputTokens: 2 });
+  });
+
+  it('records the cache split of a run c27c3e2d turn as parts of the input total, and keeps a never-completed turn out of it', () => {
+    const { run, state, sink } = fixture();
+    internal.beginUsageInvocation(run.id, state, 'work');
+    internal.handleRunnerUiEvent(run.id, state, sink, { type: 'turn.started', turnId: 'turn_1' });
+    internal.handleRunnerUiEvent(run.id, state, sink, {
+      type: 'turn.completed',
+      turnId: 'turn_1',
+      stopReason: 'end_turn',
+      usage: { input: 48, output: 11911, total: 999068, cacheRead: 911812, cacheWrite: 75297 },
+    });
+    internal.handleRunnerUiEvent(run.id, state, sink, { type: 'turn.started', turnId: 'turn_2' });
+    expect(store.getRun(run.id)).toMatchObject({
+      inputTokens: 987157,
+      outputTokens: 11911,
+      cacheReadTokens: 911812,
+      cacheWriteTokens: 75297,
+    });
+    expect(store.getRun(run.id)?.steps[0]).toMatchObject({ usageTurnsStarted: 2, usageTurnsRecorded: 1 });
   });
 
   it('writes each completeness checkpoint before launching or forwarding its boundary event', () => {

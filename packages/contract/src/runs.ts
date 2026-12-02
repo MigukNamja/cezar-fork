@@ -154,6 +154,9 @@ export const stepStateSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  /** Parts of `inputTokens` (never added to it): cache reads and writes. Absent on older records. */
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheWriteTokens: usageCounterSchema.optional(),
   usageInvocationsStarted: usageCounterSchema.optional(),
   usageInvocationsObserved: usageCounterSchema.optional(),
   usageTurnsStarted: usageCounterSchema.optional(),
@@ -444,6 +447,8 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheWriteTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
   liveUsage: runLiveUsageSchema.optional(),
   pullRequestUrl: z.string().optional(),

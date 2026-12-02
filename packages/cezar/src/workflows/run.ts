@@ -1,5 +1,5 @@
 import type { StepToolPolicy, SwitchRunAgentInput } from '@open-mercato/cezar-contract';
-import { inputWithCache } from '../core/usage-input.ts';
+import { cacheParts, inputWithCache } from '../core/usage-input.ts';
 import { readOnlyEnv } from '../core/read-only-env.ts';
 import { AgentUsageHolds } from '../workspace/agent-usage-holds.ts';
 import { completionReason } from './completion-reason.ts';
@@ -10090,7 +10090,14 @@ export class RunManager {
       return;
     }
     invocation.recordedTurns.add(event.turnId);
+    const cache = event.usage ? cacheParts(event.usage) : undefined;
     this.persistUsageCheckpoint(runId, invocation.stepId, {
+      ...(cache
+        ? {
+            cacheReadTokens: (step.cacheReadTokens ?? 0) + cache.cacheRead,
+            cacheWriteTokens: (step.cacheWriteTokens ?? 0) + cache.cacheWrite,
+          }
+        : {}),
       inputTokens: (step.inputTokens ?? 0) + input,
       outputTokens: (step.outputTokens ?? 0) + output,
       usageTurnsRecorded: (step.usageTurnsRecorded ?? 0) + 1,

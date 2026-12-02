@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { StreamRedaction } from './stream-redaction.ts';
 import { renameSyncWithRetry } from '../fs-rename.ts';
 import { collectSecretValues, redactDeep, redactSecrets } from '../core/secret-redaction.ts';
+import { rollUpDirectionalUsage } from './usage-rollup.ts';
 import type { AgentUsageStatus } from '../core/agent-runner.ts';
 // Sibling module, files only — a draft belongs to a run and is deleted with it (#939).
 import { sweepOrphanTaskFiles } from './task-files.ts';
@@ -110,6 +111,8 @@ const stepStateSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheWriteTokens: usageCounterSchema.optional(),
   usageInvocationsStarted: usageCounterSchema.optional(),
   usageInvocationsObserved: usageCounterSchema.optional(),
   usageTurnsStarted: usageCounterSchema.optional(),
@@ -443,6 +446,8 @@ export const runRecordSchema = z.object({
   tokensUsed: z.number(),
   inputTokens: usageCounterSchema.optional(),
   outputTokens: usageCounterSchema.optional(),
+  cacheReadTokens: usageCounterSchema.optional(),
+  cacheWriteTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
   /** Latest context fill and plan usage windows the agent reported (the header's live gauges). */
   liveUsage: z
@@ -1764,28 +1769,7 @@ export class RunStore extends EventEmitter {
     if (!run || !step) return;
     Object.assign(step, this.redactStepPatch(patch, runId));
     run.tokensUsed = run.steps.reduce((sum, s) => sum + s.tokensUsed, 0);
-    const startedAgentSteps = run.steps.filter((candidate) => candidate.kind === 'agent' && candidate.iterations > 0);
-    const directionalComplete =
-      startedAgentSteps.length > 0 &&
-      startedAgentSteps.every(
-        (candidate) =>
-          candidate.usageInvocationsStarted !== undefined &&
-          candidate.usageInvocationsObserved !== undefined &&
-          candidate.usageInvocationsObserved > 0 &&
-          candidate.usageInvocationsStarted === candidate.usageInvocationsObserved &&
-          candidate.usageTurnsStarted !== undefined &&
-          candidate.usageTurnsRecorded !== undefined &&
-          candidate.usageTurnsStarted > 0 &&
-          candidate.usageTurnsStarted === candidate.usageTurnsRecorded &&
-          candidate.inputTokens !== undefined &&
-          candidate.outputTokens !== undefined,
-      );
-    run.inputTokens = directionalComplete
-      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.inputTokens ?? 0), 0)
-      : undefined;
-    run.outputTokens = directionalComplete
-      ? startedAgentSteps.reduce((sum, candidate) => sum + (candidate.outputTokens ?? 0), 0)
-      : undefined;
+    Object.assign(run, rollUpDirectionalUsage(run.steps));
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
     // A reported zero is still a measurement; an unreported run is not free.
     run.costUsd = run.steps.some((s) => s.costUsd !== undefined) ? cost : undefined;

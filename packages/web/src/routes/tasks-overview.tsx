@@ -45,7 +45,7 @@ import { planLimitCell, planWindowsByRun, PlanLimitCellView } from './tasks-plan
 import { CenteredState } from '@/components/centered-state'
 import { FirstRun } from '@/components/first-run'
 import { DiffStatLabel } from '@/components/diff-stat'
-import { DirectionalUsage } from '@/components/directional-usage'
+import { DirectionalUsage, runDirectionalUsage } from '@/components/directional-usage'
 import { TitleEditInput, useTitleEditor } from '@/components/editable-title'
 import { FacetFilter } from '@/components/facet-filter'
 import { useListView } from '@/components/list-view'
@@ -1426,8 +1426,7 @@ function TaskTableCell({
       return (
         <td data-column-id={column.id} className={cn(TD_BASE, 'text-right text-xs text-muted-foreground')}>
           <DirectionalUsage
-            inputTokens={run.inputTokens}
-            outputTokens={run.outputTokens}
+            {...runDirectionalUsage(run)}
             variant="table"
             omitWhenUnknown={false}
           />
@@ -1814,7 +1813,7 @@ const TaskCard = React.memo(function TaskCard({
             {showTokens && hasDirectionalUsage ? (
               <>
                 <Sep />
-                <DirectionalUsage inputTokens={run.inputTokens} outputTokens={run.outputTokens} />
+                <DirectionalUsage {...runDirectionalUsage(run)} />
               </>
             ) : null}
             {showCost && cost ? (

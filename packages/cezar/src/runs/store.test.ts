@@ -196,7 +196,7 @@ describe('RunStore — directional usage persistence', () => {
     expect(store.getRun(run.id)?.liveUsage).toEqual({ contextTokens: 5000, at: expect.any(String) });
   });
 
-  it('keeps aggregates absent for old records and incomplete invocation or turn checkpoints', () => {
+  it('keeps aggregates absent for old records and sums completed turns of an incomplete step', () => {
     writeFileSync(join(dataDir, 'runs.json'), JSON.stringify([LEGACY_RUN]), 'utf8');
     expect(RunStore.open(dataDir).getRun(LEGACY_RUN.id)?.inputTokens).toBeUndefined();
 
@@ -216,9 +216,9 @@ describe('RunStore — directional usage persistence', () => {
       usageTurnsStarted: 1,
       usageTurnsRecorded: 1,
     });
-    expect(store.getRun(run.id)?.inputTokens).toBeUndefined();
+    expect(store.getRun(run.id)).toMatchObject({ inputTokens: 10, outputTokens: 2 });
     store.updateStep(run.id, 'task', { usageInvocationsObserved: 2, usageTurnsStarted: 2 });
-    expect(store.getRun(run.id)?.inputTokens).toBeUndefined();
+    expect(store.getRun(run.id)).toMatchObject({ inputTokens: 10, outputTokens: 2 });
   });
 });
 

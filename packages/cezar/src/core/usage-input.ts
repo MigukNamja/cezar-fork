@@ -6,3 +6,8 @@ export function inputWithCache(usage: TokenUsage): number {
   const cacheIsSeparate = usage.total >= usage.input + usage.output + cache;
   return cacheIsSeparate ? usage.input + cache : usage.input;
 }
+
+export function cacheParts(usage: TokenUsage): { cacheRead: number; cacheWrite: number } | undefined {
+  if (usage.cacheRead === undefined && usage.cacheWrite === undefined) return undefined;
+  return { cacheRead: usage.cacheRead ?? 0, cacheWrite: usage.cacheWrite ?? 0 };
+}

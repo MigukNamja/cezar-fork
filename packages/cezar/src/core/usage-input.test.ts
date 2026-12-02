@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inputWithCache } from './usage-input.js';
+import { cacheParts, inputWithCache } from './usage-input.js';
 
 describe('inputWithCache', () => {
   it('adds cache reads and writes when the input excludes them', () => {
@@ -12,5 +12,15 @@ describe('inputWithCache', () => {
 
   it('is the plain input without cache', () => {
     expect(inputWithCache({ input: 7, output: 3, total: 10 })).toBe(7);
+  });
+});
+
+describe('cacheParts', () => {
+  it('is absent when the backend reported no cache fields, never zeros', () => {
+    expect(cacheParts({ input: 5, output: 1, total: 6 })).toBeUndefined();
+  });
+
+  it('fills the missing side with zero once either is reported', () => {
+    expect(cacheParts({ input: 5, output: 1, total: 6, cacheRead: 9 })).toEqual({ cacheRead: 9, cacheWrite: 0 });
   });
 });
