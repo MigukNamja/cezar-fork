@@ -113,6 +113,11 @@ export function mapPiRpcMessage(value: unknown, state: PiUiMapperState): PiUiMap
       return mapToolUpdate(value, state);
     case 'tool_execution_end':
       return mapToolEnd(value, state);
+    case 'auto_retry_end': {
+      if (value.success !== false) return { events: [], state };
+      const message = string(value.finalError) ?? 'pi gave up retrying the model call';
+      return { events: [{ type: 'session.error', message, fatal: false }], state: { ...state, stopReason: 'error' } };
+    }
     case 'agent_settled':
       return completeTurn(state.stopReason, state);
     case 'extension_error': {
@@ -263,15 +268,34 @@ function mapMessageEnd(value: Record<string, unknown>, state: PiUiMapperState): 
   // The next message's content indexes restart at zero, so close this message's ordinal out.
   const next = isAssistant && state.turnId ? { ...state, messageSeq: state.messageSeq + 1 } : state;
   const usage = isAssistant ? usageEvent(message?.usage) : undefined;
-  if (!usage) return { events: [], state: next };
+  // #1330: pi reports a failed or empty model call only on the message itself, so a turn with no
+  // output used to settle as a clean end_turn.
+  const failure = isAssistant && state.turnId && state.stopReason === 'end_turn' ? assistantFailure(message) : undefined;
+  const failed: PiUiMapperState = failure ? { ...next, stopReason: failure.reason } : next;
+  const failEvents: UiEvent[] = failure ? [{ type: 'session.error', message: failure.message, fatal: false }] : [];
+  if (!usage) return { events: failEvents, state: failed };
   return {
-    events: [usage],
+    events: [...failEvents, usage],
     state: {
-      ...next,
+      ...failed,
       turnUsage: addUsage(state.turnUsage, usage.usage),
       turnCostUsd: addCost(state.turnCostUsd, usage.costUsd),
     },
   };
+}
+
+export function assistantFailure(message: unknown): { reason: StopReason; message: string } | undefined {
+  if (!isRecord(message)) return undefined;
+  const stop = string(message.stopReason);
+  if (stop === 'error' || stop === 'aborted') {
+    const reason: StopReason = stop === 'aborted' ? 'cancelled' : 'error';
+    return { reason, message: string(message.errorMessage) ?? `pi model ${reason}` };
+  }
+  if (stop !== 'stop' || !Array.isArray(message.content)) return undefined;
+  const answered = message.content.some(
+    (part) => isRecord(part) && (part.type === 'toolCall' || (part.type === 'text' && (string(part.text) ?? '').trim() !== '')),
+  );
+  return answered ? undefined : { reason: 'error', message: 'The model returned no answer (empty or thinking-only reply)' };
 }
 
 function addCost(a: number | null, b: number | undefined): number | null {

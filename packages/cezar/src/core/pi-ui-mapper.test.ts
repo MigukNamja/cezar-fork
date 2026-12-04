@@ -195,6 +195,34 @@ describe('pi RPC → v2 golden fixture', () => {
     expect(settled.state.tools).toHaveLength(0);
   });
 
+  it('surfaces a failed, empty or exhausted-retry model call instead of a clean end_turn', () => {
+    const settle = (frames: unknown[]) => {
+      let state = piTurnStarted(createPiUiState()).state;
+      const events: UiEvent[] = [];
+      for (const frame of [...frames, { type: 'agent_settled' }]) {
+        const mapped = mapPiRpcMessage(frame, state);
+        state = mapped.state;
+        events.push(...mapped.events);
+      }
+      return events;
+    };
+    const end = (message: Record<string, unknown>) => ({ type: 'message_end', message: { role: 'assistant', ...message } });
+
+    const errored = settle([end({ stopReason: 'error', errorMessage: '503 no slot', content: [] })]);
+    expect(errored).toContainEqual({ type: 'session.error', message: '503 no slot', fatal: false });
+    expect(errored).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'error' }));
+
+    const empty = settle([end({ stopReason: 'stop', content: [{ type: 'thinking', thinking: 'hm' }] })]);
+    expect(empty).toContainEqual(expect.objectContaining({ type: 'session.error', fatal: false }));
+    expect(empty).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'error' }));
+
+    const retried = settle([{ type: 'auto_retry_end', success: false, finalError: 'overloaded' }]);
+    expect(retried).toContainEqual({ type: 'session.error', message: 'overloaded', fatal: false });
+
+    const answered = settle([end({ stopReason: 'stop', content: [{ type: 'text', text: 'hi' }] })]);
+    expect(answered).toContainEqual(expect.objectContaining({ type: 'turn.completed', stopReason: 'end_turn' }));
+  });
+
   it('sums usage and cost across every assistant message of a turn', () => {
     let state = piTurnStarted(createPiUiState()).state;
     const events: UiEvent[] = [];

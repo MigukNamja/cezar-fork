@@ -955,3 +955,7 @@ the current revision may dismiss it (ledger outcome `cancelled`, listing the rec
 exist). DELETE of a composer start that already launched answers 409 instead of 404. A Codex login
 that exposes no identity (API key) is bound by profile location; an unanswered identity check is a
 transient failure, not an invalid binding.
+
+## Pi turns with a failed or empty model call (#1330)
+
+A pi turn whose assistant message ends with `stopReason` error or aborted, whose reply has no text and no tool call, or whose auto-retry gave up, now emits a non-fatal `session.error` (v1: `error`) and settles with `stopReason: 'error'` (or `cancelled`) instead of a clean `end_turn`. Turns that answer are unchanged; no stored record changes shape.

@@ -15,7 +15,7 @@ import type {
 import { assertReasoningEffortSupported, trackChildExit } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
 import { readNdjson } from './ndjson.js';
-import { createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
+import { assistantFailure, createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
 import { V1TextCoalescer } from './v1-text-coalescer.js';
 import { armInactivityDeadline, inactivityTimeoutMessage } from './inactivity-deadline.ts';
 
@@ -201,6 +201,8 @@ export class PiRunner implements AgentRunner {
             // Keep those bytes adjacent: control markers may land on opposite sides of a part
             // boundary just as they can across text_delta frames.
             textCoalescer.complete(undefined, assistantMessageText(value.message.content));
+            const failure = assistantFailure(value.message);
+            if (failure) onEvent?.({ type: 'error', message: failure.message });
             const usage = usageValues(value.message.usage);
             if (usage) {
               tokensUsed += usage.weighted;
@@ -233,6 +235,8 @@ export class PiRunner implements AgentRunner {
               autoEndTimer = setTimeout(end, AUTO_END_DELAY_MS);
               autoEndTimer.unref?.();
             }
+          } else if (value.type === 'auto_retry_end' && value.success === false) {
+            onEvent?.({ type: 'error', message: string(value.finalError) ?? 'pi gave up retrying the model call' });
           } else if (value.type === 'extension_error') {
             onEvent?.({ type: 'note', message: string(value.error) ?? 'pi extension error' });
           }
