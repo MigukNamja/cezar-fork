@@ -317,7 +317,7 @@ export function EnginePills({
         disabled={unavailable}
         readOnly={modelsLocked === true}
         disabledHint={modelsLocked ? 'Model selection is locked to native coding-agent settings.' : undefined}
-        onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: null })}
+        onPick={(next) => onChange({ ...pick, model: next, reasoningEffort: runner === 'pi' ? pick.reasoningEffort ?? null : null })}
         options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
         status={modelCatalogStatus(runner, catalog.data, catalog.isError)}
         action={refreshModels}
