@@ -76,3 +76,20 @@ describe('pi ids against the cross-runner guard', () => {
     }
   });
 });
+
+describe('piThinkingLevels', () => {
+  it('offers levels only for reasoning models and honours thinkingLevelMap', () => {
+    const models = piModelsFromConfig({
+      providers: {
+        p: {
+          models: [
+            { id: 'plain' },
+            { id: 'think', reasoning: true, thinkingLevelMap: { minimal: null, xhigh: 'xhigh' } },
+          ],
+        },
+      },
+    });
+    expect(models[0]?.reasoningEfforts).toBeUndefined();
+    expect(models[1]?.reasoningEfforts?.map((e) => e.id)).toEqual(['off', 'low', 'medium', 'high', 'xhigh']);
+  });
+});

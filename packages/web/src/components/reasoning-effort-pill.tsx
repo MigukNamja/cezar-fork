@@ -12,7 +12,7 @@ export interface ReasoningEffortOption {
 
 /** Whether the effort pill renders at all — a host that labels its row needs to know first. */
 export function reasoningEffortOffered(runner: Runner, model: string, options: readonly ReasoningEffortOption[]): boolean {
-  return runnerSupportsReasoningEffort(runner) && model !== '' && options.length > 0
+  return runnerSupportsReasoningEffort(runner) && model !== '' && (options.length > 0 || runner === 'pi')
 }
 
 /**
@@ -45,6 +45,22 @@ export function ReasoningEffortPill({
 }) {
   if (!reasoningEffortOffered(runner, model, options)) return null
   const name = discoveryRunnerLabel(runner)
+  if (options.length === 0) {
+    return (
+      <PickerPill
+        slot="effort-pill"
+        ariaLabel="Thinking level"
+        label="off"
+        value=""
+        disabled
+        className={className}
+        hint="This model does not support thinking levels."
+        disabledHint="This model does not support thinking levels."
+        onPick={onPick}
+        options={[{ value: '', label: 'off' }]}
+      />
+    )
+  }
 
   // A native-settings lock means Cezar must not claim the stale draft value is
   // in force. There is no effort override on the request in this state.
@@ -59,7 +75,7 @@ export function ReasoningEffortPill({
   return (
     <PickerPill
       slot="effort-pill"
-      ariaLabel="Effort"
+      ariaLabel={runner === 'pi' ? 'Thinking level' : 'Effort'}
       label={label}
       value={shownValue}
       disabled={disabled}

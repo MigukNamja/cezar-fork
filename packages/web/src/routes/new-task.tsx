@@ -767,7 +767,7 @@ export function NewTaskRoute() {
       ) : null}
       <PickerPill
         slot="model-pill"
-        ariaLabel="Model"
+        ariaLabel={displayRunner === 'pi' ? 'Executor model' : 'Model'}
         // Without a runner pill the agent's name rides the model's label — still one value.
         label={runnerChoice ? modelLabel : `${displayRunner} · ${modelLabel}`}
         value={model}
@@ -781,7 +781,7 @@ export function NewTaskRoute() {
             ? 'Model selection is locked to native coding-agent settings.'
             : undefined
         }
-        onPick={(next) => update({ model: next, reasoningEffort: null })}
+        onPick={(next) => update({ model: next, ...(displayRunner === 'pi' ? {} : { reasoningEffort: null }) })}
         options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
         searchPlaceholder="Search models…"
         status={modelCatalogStatus(displayRunner, catalog.data, catalog.isError)}
@@ -803,6 +803,17 @@ export function NewTaskRoute() {
   // the runner pill's `claude · Klaudiusz` rows make, offered where "Account" is the question.
   const logins = accountChoices.filter((choice) => choice.provider === displayRunner)
   const selectedAccount = agentProfile ?? repoAccount?.[displayRunner] ?? DEFAULT_AGENT_ACCOUNT_ID
+  const effortPill = (
+    <ReasoningEffortPill
+      runner={displayRunner}
+      model={model}
+      value={reasoningEffort}
+      options={reasoningEfforts}
+      disabled={!providersReady}
+      modelsLocked={modelsLocked}
+      onPick={(next) => update({ reasoningEffort: next || null })}
+    />
+  )
   const effortOffered = runner !== null && reasoningEffortOffered(displayRunner, model, reasoningEfforts)
   const isolationShown = worktreeToggleShown && (!askOn || dispatchAvailable)
   const optionsSummary = composerOptionsSummary({
@@ -839,24 +850,6 @@ export function NewTaskRoute() {
       ),
     },
     { id: 'engine', label: 'Agent · model', control: enginePill },
-    ...(effortOffered
-      ? [{
-          id: 'effort',
-          label: 'Effort',
-          control: (
-            <ReasoningEffortPill
-              runner={displayRunner}
-              model={model}
-              value={reasoningEffort}
-              options={reasoningEfforts}
-              disabled={!providersReady}
-              modelsLocked={modelsLocked}
-              onPick={(next) => update({ reasoningEffort: next || null })}
-              bare
-            />
-          ),
-        }]
-      : []),
     ...(logins.length > 1
       ? [{
           id: 'account',
@@ -1134,6 +1127,7 @@ export function NewTaskRoute() {
               )}
               {sourcePill}
               {enginePill}
+              {effortPill}
             </>
           }
           footerEnd={

@@ -196,7 +196,7 @@ export function useContinueAction(run: ApiRun): ContinueAction {
         // A model change invalidates the carried effort. Keep an explicit native-default
         // pick so the label and the request agree instead of displaying an old level while
         // the server silently clears it (#815 review).
-        setPickedReasoningEffort('')
+        if (runner !== 'pi') setPickedReasoningEffort('')
       }}
       options={models.map((m) => ({ value: m.id, label: m.label, desc: m.desc }))}
       status={modelCatalogStatus(runner, catalog.data, catalog.isError)}

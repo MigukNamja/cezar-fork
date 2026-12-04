@@ -289,6 +289,7 @@ export function buildPiArgs(spec: AgentRunSpec, env: NodeJS.ProcessEnv = process
   if (spec.sessionId) args.push(spec.resume ? '--session' : '--session-id', spec.sessionId);
   if (spec.systemPrompt) args.push('--append-system-prompt', spec.systemPrompt);
   if (spec.model) args.push('--model', spec.model);
+  if (spec.reasoningEffort) args.push('--thinking', spec.reasoningEffort);
   const tools = piTools(spec.allowedTools ?? [], env.CEZ_PI_SANDBOX_BASH === '1' ? undefined : spec.bashAllowlist);
   // Fork: `--tools` is an allowlist that also hides extension tools (e.g. the
   // user's `ask_advisor`); CEZ_PI_EXTRA_TOOLS re-admits named ones. Only applied

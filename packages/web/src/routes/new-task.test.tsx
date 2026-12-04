@@ -607,7 +607,7 @@ describe('picker data flows', () => {
     })
     fireEvent.click(opus as HTMLElement)
     // Value only, inside a row already labelled "Effort": `default`, not "Effort: Claude default".
-    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('default'))
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('Effort: default'))
 
     fireEvent.pointerDown(document.querySelector('[data-slot="effort-pill"]') as HTMLElement)
     const options = await screen.findAllByRole('menuitemradio')
@@ -2936,7 +2936,7 @@ describe('the composer asks one question (design Proposal 5)', () => {
     fireEvent.pointerDown(inPanel('Model'))
     const opus = (await screen.findAllByRole('menuitemradio')).find((o) => o.textContent?.includes('opus'))
     fireEvent.click(opus as HTMLElement)
-    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('default'))
+    await waitFor(() => expect(document.querySelector('[data-slot="effort-pill"]')?.textContent).toBe('Effort: default'))
   })
 
   it('a single-backend host folds the agent into the model pill: one `agent · model` value', async () => {

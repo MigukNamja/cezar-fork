@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentHomePaths } from '../paths.ts';
-import type { ModelOption } from './runner-model-catalog.ts';
+import type { ModelOption, ReasoningEffortOption } from './runner-model-catalog.ts';
 
 export interface PiModelDiscoveryOptions {
   env?: NodeJS.ProcessEnv;
@@ -29,7 +29,13 @@ export function piModelsFromConfig(config: unknown): ModelOption[] {
       if (seen.has(id)) continue;
       seen.add(id);
       const name = typeof model.name === 'string' && model.name.trim() ? model.name.trim() : model.id;
-      models.push({ id, label: name, description: `${id} via ${provider}` });
+      const reasoningEfforts = piThinkingLevels(model);
+      models.push({
+        id,
+        label: name,
+        description: `${id} via ${provider}`,
+        ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {}),
+      });
     }
   }
   return models;
@@ -37,4 +43,18 @@ export function piModelsFromConfig(config: unknown): ModelOption[] {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const BASE_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'];
+const EXTRA_LEVELS = ['xhigh', 'max'];
+
+/** The thinking levels pi offers for one `models.json` entry; none when the model cannot reason. */
+export function piThinkingLevels(model: Record<string, unknown>): ReasoningEffortOption[] {
+  if (model.reasoning !== true) return [];
+  const map = isRecord(model.thinkingLevelMap) ? model.thinkingLevelMap : {};
+  const levels = [
+    ...BASE_LEVELS.filter((level) => map[level] !== null),
+    ...EXTRA_LEVELS.filter((level) => typeof map[level] === 'string'),
+  ];
+  return levels.map((id) => ({ id, description: `pi thinking level ${id}` }));
 }

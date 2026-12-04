@@ -666,3 +666,13 @@ describe('trunk-based projects (spec 2026-10-20-trunk-based-projects)', () => {
     expect(looksLikeQuestion('1on1 with Bjorn — I owe him the deck by Friday')).toBe(false)
   })
 })
+
+describe('clampThinkingLevel', () => {
+  it('falls back to the highest offered level at or below the pick', async () => {
+    const { clampThinkingLevel } = await import('./new-task-form')
+    const options = [{ id: 'off' }, { id: 'low' }, { id: 'high' }]
+    expect(clampThinkingLevel('xhigh', options)).toBe('high')
+    expect(clampThinkingLevel('medium', options)).toBe('low')
+    expect(clampThinkingLevel('minimal', [{ id: 'high' }])).toBe('')
+  })
+})

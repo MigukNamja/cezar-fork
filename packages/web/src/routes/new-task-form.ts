@@ -274,7 +274,22 @@ export function resolveReasoningEffort(
   catalog: RunnerModelCatalogResponse | undefined,
 ): string {
   const options = reasoningEffortsForModel(runner, model, catalog)
-  return picked !== null && options.some((option) => option.id === picked) ? picked : ''
+  if (picked === null || picked === '') return ''
+  if (options.some((option) => option.id === picked)) return picked
+  return runner === 'pi' ? clampThinkingLevel(picked, options) : ''
+}
+
+const THINKING_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/** The highest level the model offers at or below the pick; '' (pi's own default) when none is lower. */
+export function clampThinkingLevel(picked: string, options: readonly ReasoningEffortOption[]): string {
+  const rank = THINKING_ORDER.indexOf(picked)
+  if (rank < 0) return ''
+  const lower = options
+    .map((option) => option.id)
+    .filter((id) => THINKING_ORDER.indexOf(id) >= 0 && THINKING_ORDER.indexOf(id) <= rank)
+    .sort((a, b) => THINKING_ORDER.indexOf(b) - THINKING_ORDER.indexOf(a))
+  return lower[0] ?? ''
 }
 
 /** Which runners the pill offers, from the health checks (legacy `renderChrome`). The `claude`
