@@ -413,13 +413,14 @@ describe('ThreadView', () => {
     expect(textarea.placeholder).toBe('Message the agent — / for skills, @ for files…')
   })
 
-  it('running → the chat box still names its engine, read-only — a live session cannot switch', () => {
+  it('running → the chat box names its agent and keeps the model pick editable — a live session can re-model (#21)', () => {
     renderView(<ThreadView run={run('running', { runner: 'claude', model: 'opus' })} thread={reduceThread(EVENTS)} />)
-    const engine = document.querySelector('[data-slot="run-engine"]') as HTMLElement
-    expect(engine).not.toBeNull()
-    expect(engine.querySelector('[data-slot="run-engine-runner"]')?.textContent).toBe('claude')
-    // Read-only chips, not pickers: nothing here opens a menu.
-    expect(engine.querySelector('button')).toBeNull()
+    const pill = document.querySelector('[data-slot="mid-run-model-pill"]') as HTMLButtonElement
+    expect(pill).not.toBeNull()
+    // The agent is the one axis a live session cannot switch, so the pill names it without offering it.
+    expect(pill.textContent).toContain('claude')
+    expect(pill.tagName).toBe('BUTTON')
+    expect(document.querySelector('[data-slot="run-engine"]')).toBeNull()
     expect(document.querySelector('[data-slot="follow-up-engine"]')).toBeNull()
   })
 
@@ -1017,16 +1018,16 @@ describe('ThreadView', () => {
       await waitFor(() => expect(composer.value).toBe('the correction I was half-way through'))
     })
 
-    it('keeps the draft under the one-row composer: text, then attach · engine chip · send', async () => {
+    it('keeps the draft under the one-row composer: text, then attach · model pill · send', async () => {
       withDrafts({ composer: { text: 'still here after the redesign' } })
 
       const composer = (await screen.findByLabelText('Reply to the agent')) as HTMLTextAreaElement
       await waitFor(() => expect(composer.value).toBe('still here after the redesign'))
-      // The engine chip is ONE value on the control row (design Proposal 5), after the paperclip.
+      // The model pill is ONE value on the control row (design Proposal 5), after the paperclip.
       const row = document.querySelector('[data-slot="composer-footer-start"]') as HTMLElement
-      expect(row.querySelector('[data-slot="run-engine"]')?.textContent).toBe('claude·auto')
-      expect(row.querySelector('[data-slot="run-engine"] button')).toBeNull()
-      expect(screen.getByLabelText('Attach files').compareDocumentPosition(row.querySelector('[data-slot="run-engine"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const pill = row.querySelector('[data-slot="mid-run-model-pill"]') as HTMLElement
+      expect(pill?.textContent).toBe('claude · auto')
+      expect(screen.getByLabelText('Attach files').compareDocumentPosition(pill!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       // The send chord is a kbd hint beside Send; a live session has no Options to offer.
       expect(document.querySelector('[data-slot="composer-send-hint"]')?.textContent).toBe('↵')
       expect(screen.queryByRole('button', { name: 'Options' })).toBeNull()
