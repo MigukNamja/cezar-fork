@@ -14,6 +14,10 @@ import type {
 } from './agent-runner.js';
 import { assertReasoningEffortSupported, trackChildExit } from './agent-runner.js';
 import { parseModelIdentity } from './model-identity.js';
+import {
+  createPiModelGate, formatPiModel, reportedPiModel, piModelsAgree,
+  type PiModelGate,
+} from './pi-model-gate.js';
 import { buildChildEnv } from './agent-env.js';
 import { readNdjson } from './ndjson.js';
 import { assistantFailure, createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
@@ -23,6 +27,12 @@ import { armInactivityDeadline, inactivityTimeoutMessage } from './inactivity-de
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const KILL_GRACE_MS = 10_000;
 const AUTO_END_DELAY_MS = 250;
+/** How long a spawn gets to answer `get_state` before the model check gives up on it (#21). */
+const MODEL_GATE_TIMEOUT_MS = 30_000;
+/** How long a switch pi accepted gets to show up in the next `get_state` before the run stops (#21). */
+const MODEL_GATE_CONFIRM_MS = 10_000;
+/** The RPC id the model gate switches on, so its answer is not read as the engine's (#21). */
+const MODEL_GATE_SET_MODEL_ID = 'cezar-gate-model';
 
 export interface PiRunnerOptions {
   /** Override the binary name/path; defaults to `pi` on PATH (`CEZ_PI_BIN`). */
@@ -182,14 +192,41 @@ export class PiRunner implements AgentRunner {
       hardKillTimer.unref?.();
     };
 
-    write({ id: 'cezar-state', type: 'get_state' });
-    sendMessage([
+    const firstPrompt: ContentBlock[] = [
       ...(spec.images ?? []),
       {
         type: 'text',
         text: spec.userPrompt,
       },
-    ]);
+    ];
+    // #21: a pi extension can move the session on `session_start`, after `--model` was honoured and
+    // before a token is spent — so the first prompt waits for pi to name the model it is on.
+    const modelGate = createPiModelGate({ model: spec.model, reasoningEffort: spec.reasoningEffort });
+    let modelGateTimer: NodeJS.Timeout | undefined;
+    const settleModelGate = (): void => {
+      if (modelGateTimer) clearTimeout(modelGateTimer);
+      modelGateTimer = undefined;
+      if (modelGate) modelGate.phase = 'done';
+    };
+    // The inactivity deadline is refreshed by every line, so it bounds no handshake (#21).
+    const armModelGate = (ms: number, giveUp: () => void): void => {
+      if (modelGateTimer) clearTimeout(modelGateTimer);
+      modelGateTimer = setTimeout(giveUp, ms);
+      modelGateTimer.unref?.();
+    };
+    if (modelGate) {
+      armModelGate(MODEL_GATE_TIMEOUT_MS, () => {
+        modelGateTimer = undefined;
+        onEvent?.({
+          type: 'note',
+          message: `pi did not answer get_state within ${MODEL_GATE_TIMEOUT_MS / 1000}s — "${spec.model}" could not be checked`,
+        });
+        modelGate.phase = 'done';
+        sendMessage(firstPrompt);
+      });
+    }
+    write({ id: 'cezar-state', type: 'get_state' });
+    if (!modelGate) sendMessage(firstPrompt);
 
     const limitMs = spec.timeoutMs ?? this.timeoutMs;
     const deadline = armInactivityDeadline(limitMs, () => {
@@ -208,10 +245,35 @@ export class PiRunner implements AgentRunner {
             onEvent?.({ type: 'note', message: `pi: skipped unparseable RPC line: ${truncate(line)}` });
             continue;
           }
-          emitUi(value);
+          const state = piStateAnswer(value);
+          if (state) {
+            const discovered = string(state.sessionId);
+            if (discovered && discovered !== sessionId) {
+              sessionId = discovered;
+              onEvent?.({ type: 'session', sessionId: discovered });
+            }
+          }
+          // #21: held while the gate decides — mapping it would record a model that never runs.
+          const held = modelGate !== undefined && modelGate.phase === 'state' && state !== undefined;
+          if (!held) emitUi(value);
           if (!isRecord(value)) continue;
 
-          if (value.type === 'response' && value.command === 'set_model') {
+          if (value.type === 'response' && value.command === 'set_model' && modelGate?.phase === 'correcting'
+            && value.id === MODEL_GATE_SET_MODEL_ID) {
+            // #21: only a switch pi accepted earns the confirming get_state the record then reads.
+            if (value.success === true) {
+              modelGate.phase = 'verifying';
+              if (modelGate.thinking) write({ id: 'cezar-gate-thinking', type: 'set_thinking_level', level: modelGate.thinking });
+              write({ id: 'cezar-gate-verify', type: 'get_state' });
+            } else {
+              modelGate.phase = 'done';
+              settleModelGate();
+              modelGate.failure = new Error(
+                `pi refused "${spec.model}" — ${rpcError(value)}. The run stops rather than carry on another model`,
+              );
+              hardStop();
+            }
+          } else if (value.type === 'response' && value.command === 'set_model') {
             // The engine's mid-session switch (#21), answered by pi with the new Model object or
             // an error string. Resolving the matching pending request is the whole handling.
             const key = typeof value.id === 'string' && pendingSetModels.has(value.id)
@@ -227,11 +289,28 @@ export class PiRunner implements AgentRunner {
             } else {
               pending({ error: rpcError(value) });
             }
-          } else if (value.type === 'response' && value.command === 'get_state' && value.success === true && isRecord(value.data)) {
-            const discovered = string(value.data.sessionId);
-            if (discovered && discovered !== sessionId) {
-              sessionId = discovered;
-              onEvent?.({ type: 'session', sessionId: discovered });
+          } else if (state !== undefined && modelGate !== undefined && modelGate.phase !== 'done') {
+            const outcome = enforceRequestedModel(modelGate, state, {
+              requested: spec.model ?? '',
+              write,
+              onPrompt: () => sendMessage(firstPrompt),
+              onNote: (message) => onEvent?.({ type: 'note', message }),
+            });
+            if (outcome.failed) {
+              modelGate.failure = outcome.failed;
+              settleModelGate();
+              hardStop();
+            } else if (outcome.released === true) {
+              settleModelGate();
+              // The gate settled on the model pi is already on, so a held answer is now the truth.
+              if (held) emitUi(value);
+            } else if (held) {
+              armModelGate(MODEL_GATE_CONFIRM_MS, () => {
+                modelGateTimer = undefined;
+                modelGate.phase = 'done';
+                modelGate.failure = new Error(`pi did not confirm the switch to "${spec.model}". The run stops rather than carry on another model`);
+                hardStop();
+              });
             }
           } else if (value.type === 'response' && value.success === false) {
             onEvent?.({ type: 'error', message: rpcError(value) });
@@ -287,6 +366,7 @@ export class PiRunner implements AgentRunner {
         }
       } finally {
         deadline.clear();
+        settleModelGate();
         if (autoEndTimer) clearTimeout(autoEndTimer);
         if (killTimer) clearTimeout(killTimer);
         if (hardKillTimer) clearTimeout(hardKillTimer);
@@ -297,6 +377,12 @@ export class PiRunner implements AgentRunner {
 
       const exitCode = await waitForExit(child);
       if (spawnError) throw spawnError;
+      // Before the exit code: a gate failure is killed by its own hardStop, and "exited with code
+      // 143" would otherwise say nothing about the model the run refused to run on.
+      if (modelGate?.failure) {
+        onEvent?.({ type: 'error', message: modelGate.failure.message });
+        throw modelGate.failure;
+      }
       if (timedOut) {
         const message = inactivityTimeoutMessage('pi CLI', limitMs, deadline.expiredBy);
         onEvent?.({ type: 'error', message });
@@ -423,6 +509,58 @@ function assistantMessageText(value: unknown): string | undefined {
     .map((part) => (isRecord(part) && part.type === 'text' ? string(part.text) : undefined))
     .filter((part): part is string => part !== undefined);
   return text.length > 0 ? text.join('') : undefined;
+}
+
+/** pi's `data` for a successful `get_state`, when this line is one. */
+function piStateAnswer(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value) || value.type !== 'response' || value.command !== 'get_state' || value.success !== true) return undefined;
+  return isRecord(value.data) ? value.data : undefined;
+}
+
+/**
+ * One `get_state` answer through the model gate (#21). `released` says the held first answer is now
+ * the truth; `failed` is a switch pi accepted that did not take.
+ */
+function enforceRequestedModel(
+  gate: PiModelGate,
+  state: Record<string, unknown>,
+  deps: {
+    requested: string;
+    write: (command: Record<string, unknown>) => boolean;
+    onPrompt: () => void;
+    onNote: (message: string) => void;
+  },
+): { released?: boolean; failed?: Error } {
+  const reported = reportedPiModel(state);
+  if (gate.phase === 'state') {
+    if (reported === undefined || piModelsAgree(reported, gate.requested)) {
+      gate.phase = 'done';
+      if (reported === undefined) deps.onNote(`pi reported no active model — "${deps.requested}" could not be checked`);
+      deps.onPrompt();
+      return { released: true };
+    }
+    gate.phase = 'correcting';
+    deps.onNote(`pi started on ${formatPiModel(reported)} — switching the session to the requested "${deps.requested}"`);
+    deps.write({
+      id: MODEL_GATE_SET_MODEL_ID,
+      type: 'set_model',
+      provider: gate.requested.provider,
+      modelId: gate.requested.modelId,
+    });
+    return {};
+  }
+  // #21: this answer follows the switch, so it — not the first one — is what the run runs on.
+  gate.phase = 'done';
+  if (reported !== undefined && piModelsAgree(reported, gate.requested)) {
+    deps.onPrompt();
+    return { released: true };
+  }
+  return {
+    failed: new Error(
+      `pi would not stay on "${deps.requested}"${reported ? ` — it is still on ${formatPiModel(reported)}` : ''}. ` +
+      'The run stops rather than carry on another model',
+    ),
+  };
 }
 
 function rpcError(value: Record<string, unknown>): string {
