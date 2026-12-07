@@ -159,6 +159,10 @@ export class ProjectAutomationScheduler {
       this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, event: candidate.event, result: 'duplicate', reason: 'A durable receipt already exists for this automation and pull request review-request burst.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
       return;
     }
+    if (this.hasRecentIssueReceipt(definition, candidate)) {
+      this.handle.store.appendLog({ automationId: definition.id, revision: definition.revision, event: candidate.event, result: 'duplicate', reason: 'A durable receipt already exists for this automation and issue event burst.', githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url });
+      return;
+    }
     await launchEventCandidate({ store: this.handle.store, definition,
       receipt: { eventId: candidate.eventId, candidate },
       log: { event: candidate.event, githubNumber: candidate.number, githubTitle: candidate.title, githubUrl: candidate.url },
@@ -168,14 +172,34 @@ export class ProjectAutomationScheduler {
 
   private hasRecentReviewRequestReceipt(definition: GithubAutomationDefinition, candidate: GithubCandidate): boolean {
     if (!isReviewRequestEvent(candidate.event)) return false;
-    const candidateAt = Date.parse(candidate.timestamp);
-    if (!Number.isFinite(candidateAt)) return false;
     // The poller collapses all visible reviewer rows per PR. If GitHub indexes the next row just
     // after a poll, the following poll sees a new raw event id; keep the per-PR burst contract here.
+    return this.hasReceiptWithinBurst(definition, candidate, isReviewRequestEvent);
+  }
+
+  /**
+   * An issue opened with the watched label fires TWO distinct events in one poll — `issue.opened`
+   * and the timeline's `issue.labeled` — each with its own receipt, so an automation listening to
+   * both launched one task per event for the same ticket. The receipt key is per event; this is
+   * the per-ISSUE burst contract: one launch per issue per burst window, exactly as the review
+   * request family already had. A relabel after the window is a new request and still launches.
+   */
+  private hasRecentIssueReceipt(definition: GithubAutomationDefinition, candidate: GithubCandidate): boolean {
+    if (!isIssueEvent(candidate.event)) return false;
+    return this.hasReceiptWithinBurst(definition, candidate, isIssueEvent);
+  }
+
+  private hasReceiptWithinBurst(
+    definition: GithubAutomationDefinition,
+    candidate: GithubCandidate,
+    familyOf: (event: GithubCandidate['event']) => boolean,
+  ): boolean {
+    const candidateAt = Date.parse(candidate.timestamp);
+    if (!Number.isFinite(candidateAt)) return false;
     const burstWindowMs = Math.max(definition.intervalSeconds * 1_000, CURSOR_OVERLAP_MS);
     for (const receipt of this.handle.store.latestReceipts().values()) {
       const previous = receipt.candidate;
-      if (receipt.automationId !== definition.id || !previous || !isReviewRequestEvent(previous.event)) continue;
+      if (receipt.automationId !== definition.id || !previous || !familyOf(previous.event)) continue;
       if (previous.repo !== candidate.repo || previous.nodeId !== candidate.nodeId) continue;
       const previousAt = Date.parse(previous.timestamp);
       if (Number.isFinite(previousAt) && Math.abs(candidateAt - previousAt) <= burstWindowMs) return true;
@@ -269,6 +293,10 @@ export class ProjectTrackerAutomationScheduler {
 
 function isReviewRequestEvent(event: GithubCandidate['event']): boolean {
   return event === 'pull_request.review_requested' || event === 'pull_request.rereview_requested';
+}
+
+function isIssueEvent(event: GithubCandidate['event']): boolean {
+  return event === 'issue.opened' || event === 'issue.labeled' || event === 'issue.unlabeled';
 }
 
 /**

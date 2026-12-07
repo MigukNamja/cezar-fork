@@ -121,6 +121,101 @@ describe('ProjectAutomationScheduler', () => {
     });
   });
 
+  it('launches one task per issue when opened and labeled events fire together', async () => {
+    const { store, definition } = await setup();
+    const issueDefinition = {
+      ...definition,
+      events: ['issue.opened', 'issue.labeled'],
+    } satisfies GithubAutomationDefinition;
+    const opened = { ...candidate, eventId: 'acme/demo:I:issue.opened:2026-07-26T02:00:00.000Z', timestamp: '2026-07-26T02:00:00.000Z' };
+    const labeled = { ...candidate, eventId: 'acme/demo:I:issue.labeled:L1', event: 'issue.labeled' as const, timestamp: '2026-07-26T02:00:04.000Z', tieBreaker: 'L1', changedLabel: 'ready-for-agent', labels: ['ready-for-agent'] };
+    let call = 0;
+    const launch = vi.fn(async () => ({ runId: `run-${++call}` }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll: async () => ({ candidates: [opened, labeled], cursor: { timestamp: labeled.timestamp, tieBreaker: labeled.tieBreaker }, truncated: false, pages: 1 }) } as never },
+      launch,
+    });
+    await scheduler.check(issueDefinition);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect([...store.latestReceipts().values()]).toHaveLength(1);
+    expect(store.logs({ automationId: definition.id, result: 'duplicate' })[0]).toMatchObject({
+      event: 'issue.labeled',
+      githubNumber: 7,
+      reason: 'A durable receipt already exists for this automation and issue event burst.',
+    });
+  });
+
+  it('deduplicates an issue label event that lands in a later poll inside the burst window', async () => {
+    const { store, definition } = await setup();
+    const issueDefinition = {
+      ...definition,
+      events: ['issue.opened', 'issue.labeled'],
+    } satisfies GithubAutomationDefinition;
+    const opened = { ...candidate, eventId: 'acme/demo:I:issue.opened:2026-07-26T02:00:00.000Z', timestamp: '2026-07-26T02:00:00.000Z' };
+    const labeled = { ...candidate, eventId: 'acme/demo:I:issue.labeled:L1', event: 'issue.labeled' as const, timestamp: '2026-07-26T02:01:30.000Z', tieBreaker: 'L1', changedLabel: 'ready-for-agent', labels: ['ready-for-agent'] };
+    const polls = [[opened], [labeled]];
+    let call = 0;
+    const launch = vi.fn(async () => ({ runId: `run-${++call}` }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll: async () => {
+        const batch = polls.shift()!;
+        return { candidates: batch, cursor: { timestamp: batch.at(-1)!.timestamp, tieBreaker: batch.at(-1)!.tieBreaker }, truncated: false, pages: 1 };
+      } } as never },
+      launch,
+    });
+    await scheduler.check(issueDefinition);
+    await scheduler.check(issueDefinition);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('launches a relabel of the same issue after the burst window has passed', async () => {
+    const { store, definition } = await setup();
+    const issueDefinition = {
+      ...definition,
+      events: ['issue.opened', 'issue.labeled'],
+    } satisfies GithubAutomationDefinition;
+    const opened = { ...candidate, eventId: 'acme/demo:I:issue.opened:2026-07-26T02:00:00.000Z', timestamp: '2026-07-26T02:00:00.000Z' };
+    const relabeled = { ...candidate, eventId: 'acme/demo:I:issue.labeled:L2', event: 'issue.labeled' as const, timestamp: '2026-07-26T02:10:00.000Z', tieBreaker: 'L2', changedLabel: 'ready-for-agent', labels: ['ready-for-agent'] };
+    const polls = [[opened], [relabeled]];
+    let call = 0;
+    const launch = vi.fn(async () => ({ runId: `run-${++call}` }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll: async () => {
+        const batch = polls.shift()!;
+        return { candidates: batch, cursor: { timestamp: batch.at(-1)!.timestamp, tieBreaker: batch.at(-1)!.tieBreaker }, truncated: false, pages: 1 };
+      } } as never },
+      launch,
+    });
+    await scheduler.check(issueDefinition);
+    await scheduler.check(issueDefinition);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not deduplicate two different issues in the same burst', async () => {
+    const { store, definition } = await setup();
+    const other = { ...candidate, eventId: 'acme/demo:I2:issue.opened:2026-07-26T02:00:01.000Z', nodeId: 'I2', number: 8, tieBreaker: 'I2', timestamp: '2026-07-26T02:00:01.000Z', url: 'https://github.com/acme/demo/issues/8' };
+    let call = 0;
+    const launch = vi.fn(async () => ({ runId: `run-${++call}` }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: { poll: async () => ({ candidates: [candidate, other], truncated: false, pages: 1 }) } as never },
+      launch,
+    });
+    await scheduler.check(definition);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
   it('allows a later review request on the same PR after the poll interval window', async () => {
     const { store, definition } = await setup();
     const reviewDefinition = {
