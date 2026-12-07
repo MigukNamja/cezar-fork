@@ -51,8 +51,14 @@ describe('the dispatch prompt', () => {
     expect(DISPATCH_PROMPT).toMatch(/COMMIT before dispatching/);
     expect(DISPATCH_PROMPT).toMatch(/DISJOINT scope/);
     expect(DISPATCH_PROMPT).toContain('git merge --no-ff');
-    expect(DISPATCH_PROMPT).toMatch(/Never merge into the repository's base branch/);
+    expect(DISPATCH_PROMPT).toMatch(/Never merge an accepted child into the repository's base branch/);
     expect(DISPATCH_PROMPT).toMatch(/At most 4 children in flight/);
+  });
+
+  it('does not read as a session-wide push ban, and names who lands the work', () => {
+    expect(DISPATCH_PROMPT).not.toMatch(/never push it/i);
+    expect(DISPATCH_PROMPT).toMatch(/Landing\. .*publish step.*or the user.*lands it/);
+    expect(DISPATCH_PROMPT).toMatch(/never as unlandable/);
   });
 
   it('treats a report as a claim and keeps the Guard and the tree directory', () => {
