@@ -80,6 +80,7 @@ const insights = (): DashboardInsights => ({
       ...(state.cost ? { costUsd: { value: null, reportedTasks: 0 } } : {}),
     },
   ],
+  advisors: [],
   automations: [
     {
       projectId: 'alpha',

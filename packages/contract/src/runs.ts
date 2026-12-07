@@ -192,6 +192,8 @@ export const stepStateSchema = z.object({
   /** Every model this step's turns used, first-seen order, with shares when the backend
    *  reports them (claude's `modelUsage`). Absent when unreported. */
   modelsUsed: z.array(modelUsageSchema).optional(),
+  /** Advisor-model spend by model (pi's advisor extension). Its cost is already inside `costUsd`. */
+  advisorUsage: z.array(modelUsageSchema).optional(),
   costUsd: z.number().optional(),
 });
 export type StepState = z.infer<typeof stepStateSchema>;
@@ -278,6 +280,8 @@ export const runRecordSchema = z.object({
   actualModel: z.string().optional(),
   /** Every model the run's steps reported, first-seen order (a model switch keeps the earlier). */
   modelsUsed: z.array(z.string()).optional(),
+  /** The part of `costUsd` spent on advisor models, summed over steps; absent when none was. */
+  advisorCostUsd: z.number().optional(),
   runner: runnerSchema.optional(),
   /** The composer's per-task agent account (spec 2026-07-29-agent-profiles), applying to steps
    *  on `runner`. Absent = the run follows the project's own selection. */

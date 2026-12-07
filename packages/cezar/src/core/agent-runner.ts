@@ -250,6 +250,9 @@ export type AgentEvent =
   | { type: 'image'; mediaType: string; data: string }
   | { type: 'token-usage'; tokensUsed: number }
   | { type: 'cost'; usd: number }
+  /** Spend on a model that is not the session's own — pi's advisor extension records it as a session
+   *  usage entry. Counted into the step's cost and kept apart as `advisorUsage`. */
+  | { type: 'advisor-usage'; model: string; inputTokens: number; outputTokens: number; usd?: number }
   /** Live session gauges (context fill, plan usage windows) for the run header. Folded onto the
    *  run record, never persisted as a transcript line. Each field is the latest reading. */
   | { type: 'usage-status'; status: AgentUsageStatus }

@@ -45,7 +45,7 @@ function add(a: number | undefined, b: number | undefined): number | undefined {
   return a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
 }
 
-function merge(list: ModelUsage[], share: ModelUsage): ModelUsage[] {
+export function merge(list: ModelUsage[], share: ModelUsage): ModelUsage[] {
   const index = list.findIndex((entry) => sameModel(entry.model, share.model));
   if (index < 0) return [...list, share];
   const current = list[index]!;

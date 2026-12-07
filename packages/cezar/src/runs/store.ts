@@ -45,7 +45,7 @@ import { workflowDefSchema } from '../workflows/types.ts';
 import type { RunArtifact, RunArtifactVersion } from '@open-mercato/cezar-contract';
 import { dispatchSchema, runParkedSchema, runSubjectSchema, trackerAssociationSchema, trackerAutomationEventSchema, webhookAttentionRequestSchema, webhookCompletionReasonSchema, worktreeLifecycleProjectionSchema } from '@open-mercato/cezar-contract';
 
-import { foldReportedModel, foldRunModels } from './reported-model.ts';
+import { foldReportedModel, foldRunModels, merge as mergeModelUsage } from './reported-model.ts';
 import { RUNNER_IDS } from '../core/agent-runner.ts';
 
 import type { RunnerId } from '../core/agent-runner.ts';
@@ -152,6 +152,8 @@ const stepStateSchema = z.object({
    *  step's turns used — see `recordReportedModel`. Unreadable values drop, never the record. */
   actualModel: z.string().optional().catch(undefined),
   modelsUsed: z.array(modelUsageSchema).optional().catch(undefined),
+  /** Spend on advisor models (pi's advisor extension), per model; its cost is also in `costUsd`. */
+  advisorUsage: z.array(modelUsageSchema).optional().catch(undefined),
   /** Dollar cost reported by the claude CLI for this step's turns. */
   costUsd: z.number().optional(),
 });
@@ -453,6 +455,7 @@ export const runRecordSchema = z.object({
   cacheReadTokens: usageCounterSchema.optional(),
   cacheWriteTokens: usageCounterSchema.optional(),
   costUsd: z.number().optional(),
+  advisorCostUsd: z.number().optional(),
   /** Latest context fill and plan usage windows the agent reported (the header's live gauges). */
   liveUsage: z
     .object({
@@ -1777,7 +1780,29 @@ export class RunStore extends EventEmitter {
     const cost = run.steps.reduce((sum, s) => sum + (s.costUsd ?? 0), 0);
     // A reported zero is still a measurement; an unreported run is not free.
     run.costUsd = run.steps.some((s) => s.costUsd !== undefined) ? cost : undefined;
+    const advisorCost = run.steps.flatMap((s) => s.advisorUsage ?? []).reduce((sum, u) => sum + (u.costUsd ?? 0), 0);
+    run.advisorCostUsd = advisorCost > 0 ? advisorCost : undefined;
     this.touch(run);
+  }
+
+  /** One advisor call's spend: into the step's per-model `advisorUsage`, and (when priced) its cost. */
+  recordAdvisorUsage(
+    runId: string,
+    stepId: string,
+    event: { model: string; inputTokens: number; outputTokens: number; usd?: number },
+    stepCost: number,
+  ): void {
+    const step = this.runs.get(runId)?.steps.find((s) => s.id === stepId);
+    if (!step) return;
+    const share = {
+      model: event.model,
+      inputTokens: event.inputTokens,
+      outputTokens: event.outputTokens,
+      ...(event.usd !== undefined ? { costUsd: event.usd } : {}),
+    };
+    const advisorUsage = mergeModelUsage(step.advisorUsage ?? [], share);
+    const priced = event.usd !== undefined || step.costUsd !== undefined;
+    this.updateStep(runId, stepId, { advisorUsage, ...(priced ? { costUsd: stepCost } : {}) });
   }
 
   /** The model the agent reports running, onto its step and the run summary (`reported-model.ts`). */

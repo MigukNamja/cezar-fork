@@ -388,6 +388,32 @@ function fakePi(
   };
 }
 
+describe('pi advisor usage entries', () => {
+  const usageEntry = (kind: string): Record<string, unknown> => ({
+    type: 'entry_appended',
+    entry: {
+      type: 'usage', kind, provider: 'anthropic', model: 'claude-opus-5-5',
+      usage: { input: 900, output: 200, cacheRead: 100, cacheWrite: 0, totalTokens: 1200, cost: { total: 0.42 } },
+    },
+  });
+
+  it('surfaces an advisor entry as advisor-usage, and ignores other usage kinds', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') {
+        send(usageEntry('advisor'));
+        send(usageEntry('cache_warm'));
+        send({ type: 'agent_settled' });
+      }
+    });
+    await pi.finish();
+    expect(pi.events.filter((e) => e.type === 'advisor-usage')).toEqual([
+      { type: 'advisor-usage', model: 'anthropic/claude-opus-5-5', inputTokens: 1000, outputTokens: 200, usd: 0.42 },
+    ]);
+    expect(pi.events.some((e) => e.type === 'cost')).toBe(false);
+  });
+});
+
 describe('pi is not given a prompt until it runs the model asked for', () => {
   it('lets the prompt through when pi already named the requested model', async () => {
     const pi = fakePi((command, send) => {
