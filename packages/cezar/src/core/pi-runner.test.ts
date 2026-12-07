@@ -6,7 +6,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 
-import type { AgentEvent } from './agent-runner.js';
+import type { AgentEvent, AgentRunResult } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
 import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
@@ -84,6 +84,52 @@ describe('a dry-run pi session emits normalized AgentEvents', () => {
     // Every backend's stream is terminated by exactly one `done`.
     expect(types.filter((t) => t === 'done')).toHaveLength(1);
     expect(result.text.length).toBeGreaterThan(0);
+  });
+});
+
+describe('pi mid-session model switch (#21)', () => {
+  const saved = process.env.CEZ_DRY_RUN;
+  let cwd: string;
+
+  beforeEach(() => {
+    process.env.CEZ_DRY_RUN = '1'; // the shared mock answers `set_model`
+    cwd = mkdtempSync(join(tmpdir(), 'cez-pi-set-model-'));
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CEZ_DRY_RUN;
+    else process.env.CEZ_DRY_RUN = saved;
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  async function withSession(body: (session: ReturnType<PiRunner['startSession']>) => Promise<void>): Promise<void> {
+    const session = new PiRunner().startSession({ userPrompt: 'go', cwd, timeoutMs: 20_000 });
+    try {
+      await body(session);
+    } finally {
+      session.interrupt();
+      await session.result.catch(() => {});
+    }
+  }
+
+  it('switches the live session and resolves with the model pi confirmed', async () => {
+    await withSession(async (session) => {
+      expect(session.setModel).toBeTypeOf('function');
+      await expect(session.setModel!('anthropic/claude-sonnet-5-5')).resolves.toEqual({ model: 'anthropic/claude-sonnet-5-5' });
+    });
+  });
+
+  it('refuses an unconfigured model with pi\'s own error', async () => {
+    await withSession(async (session) => {
+      const result = await session.setModel!('anthropic/missing-model');
+      expect(result).toEqual({ error: expect.stringContaining('Model not found') });
+    });
+  });
+
+  it('refuses a model without a provider before it reaches pi', async () => {
+    await withSession(async (session) => {
+      const result = await session.setModel!('sonnet');
+      expect(result).toEqual({ error: expect.stringContaining('expected provider/model') });
+    });
   });
 });
 
@@ -260,4 +306,193 @@ describe('pi session input after child exit', () => {
       }
     },
   );
+});
+
+/**
+ * The model gate (#21). A run recorded `anthropic/claude-sonnet-5-5` and ran every step as
+ * `splash/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, because pi applied `--model` and a pi extension
+ * then moved the session on `session_start` — silently, and before a single token was spent. These
+ * drive a fake pi through that exchange: the runner must not hand it a prompt until it names the
+ * model cezar asked for, and what the record learns must be the model that ended up running.
+ */
+const QWEN = { provider: 'splash', id: 'unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' };
+const ANTHROPIC = { provider: 'anthropic', id: 'claude-sonnet-5-5' };
+const OPUS = { provider: 'anthropic', id: 'claude-opus-5-5' };
+const REQUESTED = 'anthropic/claude-sonnet-5-5';
+
+const stateAnswer = (id: unknown, model?: { provider: string; id: string }): Record<string, unknown> => ({
+  id,
+  type: 'response',
+  command: 'get_state',
+  success: true,
+  data: { sessionId: 'sess-1', ...(model ? { model } : {}), thinkingLevel: 'medium' },
+});
+const switchedTo = (id: unknown): Record<string, unknown> => ({
+  id, type: 'response', command: 'set_model', success: true, data: ANTHROPIC,
+});
+
+/** A pi that speaks enough RPC for one exchange, and records every command the runner wrote. */
+function fakePi(
+  reply: (command: Record<string, unknown>, send: (value: unknown) => void) => void,
+): {
+  commands: Array<Record<string, unknown>>;
+  events: AgentEvent[];
+  ui: Array<Record<string, unknown>>;
+  finish: () => Promise<AgentRunResult>;
+  expectFailure: (pattern: RegExp) => Promise<void>;
+} {
+  const commands: Array<Record<string, unknown>> = [];
+  const events: AgentEvent[] = [];
+  const ui: Array<Record<string, unknown>> = [];
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: 0 as number | null, signalCode: null, pid: 4245,
+    kill: vi.fn(() => true),
+  }) as unknown as ChildProcessWithoutNullStreams;
+  const stdout = child.stdout as PassThrough;
+  let buffer = '';
+  (child.stdin as PassThrough).on('data', (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let index = buffer.indexOf('\n');
+    while (index >= 0) {
+      const command = JSON.parse(buffer.slice(0, index)) as Record<string, unknown>;
+      buffer = buffer.slice(index + 1);
+      commands.push(command);
+      reply(command, (value) => { if (!stdout.writableEnded) stdout.write(`${JSON.stringify(value)}\n`); });
+      index = buffer.indexOf('\n');
+    }
+  });
+  // Before the spawn: the runner spawns synchronously inside startSession.
+  spawnHook.override = () => child;
+  const session = new PiRunner({ bin: 'pi', timeoutMs: 0 }).startSession(
+    { userPrompt: 'go', cwd: process.cwd(), model: REQUESTED },
+    (event) => events.push(event),
+    { onUiEvent: (event) => ui.push(event as unknown as Record<string, unknown>) },
+  );
+  const drain = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+  return {
+    commands,
+    events,
+    ui,
+    finish: async () => {
+      await drain();
+      session.end();
+      stdout.end();
+      return session.result;
+    },
+    expectFailure: async (pattern) => {
+      await drain();
+      stdout.end();
+      await expect(session.result).rejects.toThrow(pattern);
+    },
+  };
+}
+
+describe('pi is not given a prompt until it runs the model asked for', () => {
+  it('lets the prompt through when pi already named the requested model', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') send({ type: 'agent_settled' });
+    });
+    const result = await pi.finish();
+    expect(pi.commands.map((c) => c.type)).toEqual(['get_state', 'prompt']);
+    expect(result.sessionId).toBe('sess-1');
+  });
+
+  it('switches a session an extension moved back to the requested model, and says so', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, command.id === 'cezar-state' ? QWEN : ANTHROPIC));
+      if (command.type === 'set_model') send(switchedTo(command.id));
+      if (command.type === 'prompt') send({ type: 'agent_settled' });
+    });
+    await pi.finish();
+
+    expect(pi.commands.map((c) => c.type)).toEqual(['get_state', 'set_model', 'get_state', 'prompt']);
+    expect(pi.commands[1]).toMatchObject({ provider: 'anthropic', modelId: 'claude-sonnet-5-5' });
+    expect(pi.events.some((e) => e.type === 'note' && /pi started on splash\/unsloth/.test(String(e.message)))).toBe(true);
+  });
+
+  it('applies the spawn\'s thinking level to the session it switched', async () => {
+    const commands: Array<Record<string, unknown>> = [];
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      exitCode: 0 as number | null, signalCode: null, pid: 4246, kill: vi.fn(() => true),
+    }) as unknown as ChildProcessWithoutNullStreams;
+    let buffer = '';
+    (child.stdin as PassThrough).on('data', (chunk: Buffer) => {
+      buffer += chunk.toString();
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        const command = JSON.parse(buffer.slice(0, index)) as Record<string, unknown>;
+        buffer = buffer.slice(index + 1);
+        commands.push(command);
+        const send = (value: unknown): void => {
+          if (!(child.stdout as PassThrough).writableEnded) (child.stdout as PassThrough).write(`${JSON.stringify(value)}\n`);
+        };
+        if (command.type === 'get_state') send(stateAnswer(command.id, command.id === 'cezar-state' ? QWEN : OPUS));
+        if (command.type === 'set_model') send({ id: command.id, type: 'response', command: 'set_model', success: true, data: OPUS });
+        if (command.type === 'prompt') send({ type: 'agent_settled' });
+        index = buffer.indexOf('\n');
+      }
+    });
+    spawnHook.override = () => child;
+    const session = new PiRunner({ bin: 'pi', timeoutMs: 0 }).startSession({
+      userPrompt: 'go', cwd: process.cwd(), model: 'anthropic/claude-opus-5-5', reasoningEffort: 'xhigh',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    session.end();
+    (child.stdout as PassThrough).end();
+    await session.result;
+
+    const level = commands.find((c) => c.type === 'set_thinking_level');
+    expect(level).toMatchObject({ level: 'xhigh' });
+    expect(commands.map((c) => c.type)).toEqual(['get_state', 'set_model', 'set_thinking_level', 'get_state', 'prompt']);
+  });
+
+  it('records the model that ended up running, never the one pi started on', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, command.id === 'cezar-state' ? QWEN : ANTHROPIC));
+      if (command.type === 'set_model') send(switchedTo(command.id));
+      if (command.type === 'prompt') send({ type: 'agent_settled' });
+    });
+    await pi.finish();
+    const started = pi.ui.filter((e) => e.type === 'session.started');
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ sessionId: 'sess-1', model: 'claude-sonnet-5-5' });
+  });
+
+  it('carries on when pi names no model at all, and says the check found nothing', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id));
+      if (command.type === 'prompt') send({ type: 'agent_settled' });
+    });
+    await pi.finish();
+    expect(pi.commands.map((c) => c.type)).toEqual(['get_state', 'prompt']);
+    expect(pi.events.some((e) => e.type === 'note' && /could not be checked/.test(String(e.message)))).toBe(true);
+  });
+
+  it('stops the run when pi refuses the switch, rather than carrying on another model', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, QWEN));
+      if (command.type === 'set_model') {
+        send({
+          id: command.id, type: 'response', command: 'set_model', success: false,
+          error: 'Model not found: anthropic/claude-sonnet-5-5',
+        });
+      }
+    });
+    // The kill the gate raises leaves pi on a signal exit; the model is the reason the run stopped.
+    await pi.expectFailure(/pi refused "anthropic\/claude-sonnet-5-5"/);
+    expect(pi.commands.some((c) => c.type === 'prompt')).toBe(false);
+    expect(pi.events.find((e) => e.type === 'error')?.message).toMatch(/pi refused/);
+  });
+
+  it('stops the run when a switch pi accepted did not take', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, command.id === 'cezar-state' ? QWEN : QWEN));
+      if (command.type === 'set_model') send(switchedTo(command.id));
+    });
+    await pi.expectFailure(/pi would not stay on "anthropic\/claude-sonnet-5-5"/);
+    expect(pi.commands.some((c) => c.type === 'prompt')).toBe(false);
+  });
 });

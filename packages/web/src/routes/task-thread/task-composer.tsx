@@ -21,6 +21,7 @@ import {
 import type { ContinueAction } from './follow-up-engine'
 import { useStopRun } from './run-confirm-dialog'
 import { RunEnginePills } from './run-engine'
+import { useMidRunModelPick } from './mid-run-model'
 import type { Draft } from './thread-draft'
 
 /**
@@ -88,9 +89,12 @@ export function TaskComposer({
 
   // The chat box always names its engine (design Proposal 5: one `agent · model` chip in the
   // control row): the editable pickers when a Continue can choose one, the same chip read-only
-  // otherwise (a live session cannot switch mid-turn). Effort, the one setting that is not a
-  // value pill, lives behind Options — only while a Continue can change it.
-  const engineChip = continuable ? continueAction.engine : <RunEnginePills run={run} />
+  // otherwise — except while a session is open or queued, where the MODEL stays editable and a
+  // pick applies immediately (#21; the runner is the one axis a live session cannot switch).
+  // Effort, the one setting that is not a value pill, lives behind Options — only while a
+  // Continue can change it.
+  const midRunModel = useMidRunModelPick(run)
+  const engineChip = continuable ? continueAction.engine : (midRunModel ?? <RunEnginePills run={run} />)
   const footerStatus = providerBlocked && !continueAction.providerPending ? (
     <Link to="/settings/agents#providers" className="text-xs font-medium text-foreground underline underline-offset-4">
       Configure providers

@@ -77,6 +77,37 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     send({ type: 'turn_end', message: {}, toolResults: [] });
     send({ type: 'agent_end', messages: [], willRetry: false });
     send({ type: 'agent_settled' });
+  } else if (command.type === 'set_model') {
+    // Mid-session model switch (#21): an id containing "missing" mirrors pi's refusal of an
+    // unconfigured model, everything else is switched and echoed back as the Model object.
+    if (typeof command.modelId === 'string' && command.modelId.includes('missing')) {
+      send({
+        id: command.id,
+        type: 'response',
+        command: 'set_model',
+        success: false,
+        error: `Model not found: ${command.provider}/${command.modelId}`,
+      });
+    } else {
+      send({
+        id: command.id,
+        type: 'response',
+        command: 'set_model',
+        success: true,
+        data: {
+          id: command.modelId,
+          name: command.modelId,
+          provider: command.provider,
+          api: 'anthropic-messages',
+          baseUrl: 'https://mock.invalid',
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 200_000,
+          maxTokens: 8_192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      });
+    }
   } else if (command.type === 'abort') {
     send({ type: 'response', command: 'abort', success: true });
   }

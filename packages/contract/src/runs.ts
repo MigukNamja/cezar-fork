@@ -267,6 +267,9 @@ export const runRecordSchema = z.object({
    *  #950, files. One list, one numbering space; branch on `isImageAttachmentName`. */
   taskImages: z.array(z.string()).optional(),
   model: z.string().optional(),
+  /** When a mid-session model pick landed (#21) — present means `model` is the user's newest
+   *  explicit word and outranks the session-owning step's pin on the next continuation. */
+  modelPickedAt: z.string().optional(),
   /** Per-run Codex reasoning level. Absent means the App Server's native default. */
   reasoningEffort: reasoningEffortSchema.optional(),
   /** Normalized provider/model identity used for attribution and reproducible replay. */
@@ -1494,9 +1497,12 @@ export type SwitchRunAgentResponse = z.infer<typeof switchRunAgentResponseSchema
  * `title` and `titleSummary` so it wins over any auto-summary. `task` (#472) is the initial
  * prompt, editable only while the run is still queued — any other status answers
  * `409 run already started`, and the folded total across the task and its stack bounds it again.
+ * `model` (#21) is the model picked while the run is queued or its session is open; `''` resets
+ * to the backend default, and a settled run answers 409 (its model is picked on Continue).
  */
 export const patchRunInputSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  model: z.string().max(200).optional(),
 });
 export type PatchRunInput = z.input<typeof patchRunInputSchema>;
