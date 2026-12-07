@@ -332,6 +332,9 @@ export class PiRunner implements AgentRunner {
               onEvent?.({ type: 'token-usage', tokensUsed });
               if (usage.cost !== undefined && usage.cost >= 0) onEvent?.({ type: 'cost', usd: usage.cost });
             }
+          } else if (value.type === 'entry_appended') {
+            const advisor = advisorUsageEvent(value.entry);
+            if (advisor) onEvent?.(advisor);
           } else if (value.type === 'tool_execution_start') {
             const id = string(value.toolCallId);
             const name = string(value.toolName);
@@ -480,6 +483,21 @@ function usageValues(value: unknown): { weighted: number; cost: number | undefin
   const cacheWrite = number(value.cacheWrite) ?? 0;
   const cost = isRecord(value.cost) ? number(value.cost.total) : undefined;
   return { weighted: Math.round(input + output + cacheRead * 0.1 + cacheWrite * 1.25), cost };
+}
+
+function advisorUsageEvent(entry: unknown): Extract<AgentEvent, { type: 'advisor-usage' }> | undefined {
+  if (!isRecord(entry) || entry.type !== 'usage' || entry.kind !== 'advisor' || !isRecord(entry.usage)) return undefined;
+  const model = [string(entry.provider), string(entry.model)].filter(Boolean).join('/');
+  if (!model) return undefined;
+  const usage = entry.usage;
+  const usd = isRecord(usage.cost) ? number(usage.cost.total) : undefined;
+  return {
+    type: 'advisor-usage',
+    model,
+    inputTokens: (number(usage.input) ?? 0) + (number(usage.cacheRead) ?? 0) + (number(usage.cacheWrite) ?? 0),
+    outputTokens: number(usage.output) ?? 0,
+    ...(usd !== undefined && usd >= 0 ? { usd } : {}),
+  };
 }
 
 function emitImages(value: unknown, onEvent?: (event: AgentEvent) => void): void {

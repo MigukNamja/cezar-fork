@@ -6887,6 +6887,11 @@ export class RunManager {
         this.store.updateStep(runId, stepId, { costUsd: stepCost });
         return;
       }
+      if (event.type === 'advisor-usage') {
+        stepCost += event.usd ?? 0;
+        this.store.recordAdvisorUsage(runId, stepId, event, stepCost);
+        return;
+      }
       if (sessionError) return;
       if (event.type === 'session') {
         this.store.updateStep(runId, stepId, { sessionId: event.sessionId, backend });
@@ -9575,6 +9580,11 @@ export class RunManager {
       if (event.type === 'cost') {
         stepCost += event.usd;
         this.store.updateStep(runId, step.id, { costUsd: stepCost });
+        return;
+      }
+      if (event.type === 'advisor-usage') {
+        stepCost += event.usd ?? 0;
+        this.store.recordAdvisorUsage(runId, step.id, event, stepCost);
         return;
       }
       if (sessionError) return;

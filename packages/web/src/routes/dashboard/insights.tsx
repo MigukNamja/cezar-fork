@@ -288,6 +288,32 @@ export function BackendComparison() {
             ) : (
               <p className="py-4 text-sm text-muted-foreground">No finished tasks in this period.</p>
             )}
+            {data.advisors.length > 0 && (
+              <div className="overflow-x-auto" role="region" aria-label="Advisor models" tabIndex={0}>
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr>
+                      <th className={th}>Advisor model</th>
+                      <th className={`${th} text-right`}>Tasks</th>
+                      {cost && <th className={`${th} text-right`}>Reported USD</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.advisors.map((a) => (
+                      <tr key={a.model} className="border-t">
+                        <td className="px-3 py-2.5 font-mono text-meta">{a.model}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">{a.tasks}</td>
+                        {cost && (
+                          <td className="px-3 py-2.5 text-right tabular-nums">
+                            {a.costUsd?.value == null ? '—' : formatAmount(a.costUsd.value, true)}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <span className={`block ${note}`}>
               <Freshness at={data.asOf} />
             </span>
@@ -344,6 +370,9 @@ function BackendRow({ stat: b, cost }: { stat: DashboardBackendStat; cost: boole
           <span className={`block ${note}`}>
             {b.costUsd?.reportedTasks ?? 0}/{b.finished} reported
           </span>
+          {b.advisorCostUsd?.value != null && (
+            <span className={`block ${note}`}>incl. {formatAmount(b.advisorCostUsd.value, true)} advisor</span>
+          )}
         </td>
       )}
       {cost && (

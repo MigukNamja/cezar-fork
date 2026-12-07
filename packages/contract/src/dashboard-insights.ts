@@ -71,8 +71,19 @@ export const dashboardBackendStatSchema = z.object({
   medianCycleHours: z.number().finite().nonnegative().nullable(),
   /** Omitted when workspace settings hide cost. */
   costUsd: dashboardCostMetricSchema.optional(),
+  /** The advisor-model part of `costUsd`; omitted when cost is hidden or no task consulted one. */
+  advisorCostUsd: dashboardCostMetricSchema.optional(),
 });
 export type DashboardBackendStat = z.infer<typeof dashboardBackendStatSchema>;
+
+/** One advisor model's spend over the finished tasks that consulted it. */
+export const dashboardAdvisorStatSchema = z.object({
+  model: z.string(),
+  tasks: count,
+  /** Omitted when workspace settings hide cost. */
+  costUsd: dashboardCostMetricSchema.optional(),
+});
+export type DashboardAdvisorStat = z.infer<typeof dashboardAdvisorStatSchema>;
 
 /** One automation's tasks created in the window, joined to its definition by the client. */
 export const dashboardAutomationStatSchema = z.object({
@@ -98,6 +109,7 @@ export const dashboardInsightsSchema = z.object({
   delivered: dashboardDeliveredSchema,
   failures: z.object({ total: count, reasons: z.array(dashboardFailureReasonSchema).max(8) }),
   backends: z.array(dashboardBackendStatSchema),
+  advisors: z.array(dashboardAdvisorStatSchema),
   automations: z.array(dashboardAutomationStatSchema),
 });
 export type DashboardInsights = z.infer<typeof dashboardInsightsSchema>;

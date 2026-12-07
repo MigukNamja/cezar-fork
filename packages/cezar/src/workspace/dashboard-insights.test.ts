@@ -119,6 +119,22 @@ describe('dashboard insights', () => {
     expect(message).not.toContain('stack');
   });
 
+  it('splits advisor spend out as its own series while the task cost keeps it', () => {
+    const advised = (cost: number) =>
+      run({
+        runner: 'pi',
+        costUsd: cost,
+        steps: [{ id: 's', name: 's', kind: 'agent', status: 'done', iterations: 1, tokensUsed: 0, costUsd: cost, advisorUsage: [{ model: 'anthropic/claude-opus-5-5', costUsd: cost - 0.01 }] }],
+      } as Partial<RunRecord>);
+    const shown = build([advised(1.01), advised(2.01), run({ runner: 'pi' })]);
+    expect(shown.advisors[0]).toMatchObject({ model: 'anthropic/claude-opus-5-5', tasks: 2 });
+    expect(shown.backends[0]!.costUsd!.value).toBeCloseTo(3.02);
+    expect(shown.backends[0]!.advisorCostUsd!.value).toBeCloseTo(3);
+    const hidden = build([advised(1.01)], { cost: false, tokens: true });
+    expect(hidden.advisors).toEqual([{ model: 'anthropic/claude-opus-5-5', tasks: 1 }]);
+    expect(hidden.backends[0]).not.toHaveProperty('advisorCostUsd');
+  });
+
   it('compares backends and models, and drops cost when settings hide it', () => {
     const runs = [
       run({ runner: 'claude', model: 'opus', costUsd: 2 }),

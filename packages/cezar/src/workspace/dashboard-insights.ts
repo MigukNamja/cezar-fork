@@ -1,5 +1,6 @@
 import type {
   DashboardAutomationStat,
+  DashboardAdvisorStat,
   DashboardBackendStat,
   DashboardCostMetric,
   DashboardCoverage,
@@ -34,6 +35,7 @@ export type InsightRow = {
   backend: string;
   model?: string;
   costUsd?: number;
+  advisor?: { model: string; costUsd?: number }[];
   automationId?: string;
 };
 
@@ -54,6 +56,7 @@ export function projectInsightRow(projectId: string, run: RunRecord): InsightRow
   const ran = [...new Set(run.steps.flatMap((s) => (s.backend ? [s.backend] : [])))];
   const backend = ran.length > 1 ? 'mixed' : (ran[0] ?? run.runner ?? 'unknown');
   const costUsd = projectCostTask(projectId, run).costUsd;
+  const advisor = advisorShares(run);
   const automationId = run.deferredBinding ? undefined : run.automation?.automationId ?? run.automationTrigger?.automationId;
   // The model the agent REPORTED running wins over the request: "auto" and aliases group under
   // what they resolved to. Older runs and silent backends fall back to the request. Normalised
@@ -93,8 +96,38 @@ export function projectInsightRow(projectId: string, run: RunRecord): InsightRow
     backend,
     ...(model ? { model } : {}),
     ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(advisor.length ? { advisor } : {}),
     ...(automationId ? { automationId } : {}),
   };
+}
+
+function advisorShares(run: RunRecord): { model: string; costUsd?: number }[] {
+  const shares: { model: string; costUsd?: number }[] = [];
+  for (const use of run.steps.flatMap((s) => s.advisorUsage ?? [])) {
+    const have = shares.find((x) => x.model === use.model);
+    if (!have) shares.push({ model: use.model, ...(use.costUsd !== undefined ? { costUsd: use.costUsd } : {}) });
+    else if (use.costUsd !== undefined) have.costUsd = (have.costUsd ?? 0) + use.costUsd;
+  }
+  return shares;
+}
+
+function advisorMetric(rows: InsightRow[]): DashboardCostMetric | undefined {
+  const values = rows.flatMap((r) => (r.advisor?.length ? [r.advisor.reduce((n, a) => n + (a.costUsd ?? 0), 0)] : []));
+  if (!values.length) return undefined;
+  return { value: values.reduce((a, b) => a + b, 0), reportedTasks: values.length };
+}
+
+function advisorStats(rows: InsightRow[], showCost: boolean): DashboardAdvisorStat[] {
+  const groups = new Map<string, InsightRow[]>();
+  for (const r of rows) for (const a of r.advisor ?? []) groups.set(a.model, [...(groups.get(a.model) ?? []), r]);
+  return [...groups].map(([model, group]) => {
+    const costs = group.flatMap((r) => r.advisor!.filter((a) => a.model === model && a.costUsd !== undefined).map((a) => a.costUsd!));
+    return {
+      model,
+      tasks: group.length,
+      ...(showCost ? { costUsd: { value: costs.length ? costs.reduce((a, b) => a + b, 0) : null, reportedTasks: costs.length } } : {}),
+    };
+  }).sort((a, b) => (b.costUsd?.value ?? 0) - (a.costUsd?.value ?? 0) || b.tasks - a.tasks || a.model.localeCompare(b.model));
 }
 
 const PATTERNS: [DashboardFailureCategory, string, RegExp][] = [
@@ -233,6 +266,7 @@ export function buildDashboardInsights(
         timedTasks: hours.length,
         medianCycleHours: median(hours),
         ...(visibility.cost ? { costUsd: costMetric(group) } : {}),
+        ...(visibility.cost && advisorMetric(group) ? { advisorCostUsd: advisorMetric(group)! } : {}),
       };
     })
     .sort(
@@ -296,6 +330,7 @@ export function buildDashboardInsights(
         .slice(0, 8),
     },
     backends,
+    advisors: advisorStats(finished, visibility.cost),
     automations,
   };
 }
