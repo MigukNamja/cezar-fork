@@ -30,6 +30,12 @@ function insideGitWorkTree(dir: string): boolean {
   }
 }
 
+function isInsideTmp(dir: string): boolean {
+  const tmp = realpathSync(tmpdir())
+  const real = existsSync(dir) ? realpathSync(dir) : dir
+  return real === tmp || real.startsWith(tmp + '/') || real.startsWith(tmp + '\\')
+}
+
 // A cezar agent's TMP can also sit under the real `~/.cezar` (`tmp/agent/…`): sandbox homes made
 // there trip `assertCezarHomeWriteIsSandboxed` on every write, so that TMP moves out the same way.
 function insideRealCezarHome(dir: string): boolean {
@@ -129,6 +135,12 @@ afterEach(pinAutonameOff)
 if (process.env.CEZ_MOCK_PACE === undefined) process.env.CEZ_MOCK_PACE = '0'
 
 const sandboxHome = mkdtempSync(join(realpathSync(tmpdir()), 'cez-vitest-home-'))
+
+// A hosted cockpit exports its own `CEZ_HOME` (a launcher mounts the live data volume at `/state`)
+// and a gate run from it inherits that. Kept as "already pinned", every case then wrote its fixtures
+// into the live home — config.json reset, `mock-claude-costs` and `tmp` filled. Only a home inside
+// the system temp dir is a sandbox; any other inherited value is dropped before the first pin.
+if (process.env.CEZ_HOME && !isInsideTmp(process.env.CEZ_HOME)) delete process.env.CEZ_HOME
 
 const pinSandboxHome = (): void => {
   if (!process.env.CEZ_HOME) process.env.CEZ_HOME = sandboxHome
