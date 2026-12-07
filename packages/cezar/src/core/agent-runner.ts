@@ -336,6 +336,12 @@ export interface AgentSession {
   interrupt(): void;
   /** Escalate a cancellation to a bounded process kill when graceful interrupt is ignored. */
   hardStop?(): void;
+  /** Switch the model of the LIVE session (#21), for backends that can re-model without a restart
+   *  (pi's RPC `set_model`). Applies from the session's NEXT turn — the in-flight one keeps its
+   *  model. Resolves with the model the backend actually switched to, or its refusal (e.g. an
+   *  unconfigured model). Backends with a fixed session model omit it; the engine then defers the
+   *  pick to the session's next restart. */
+  setModel?(model: string): Promise<{ model: string } | { error: string }>;
   /** Resolves once the spawned backend process has exited, even when `result` cannot settle
    *  because a surviving descendant still holds its stdout (#1929). */
   readonly processExited?: Promise<void>;

@@ -222,6 +222,10 @@ export const runRecordSchema = z.object({
    *  (#image-display) — persisted like agent screenshots, served from `/images/`. */
   taskImages: z.array(z.string()).optional(),
   model: z.string().optional(),
+  /** When a mid-session model pick landed (#21): the run's `model` is then the user's newest
+   *  explicit word and outranks the pin of the step that owns the session. Cleared when a later
+   *  explicit Continue pick is stamped on its step. Additive and optional. */
+  modelPickedAt: z.string().optional().catch(undefined),
   /** Per-run Codex reasoning level. Optional so runs written before the feature still parse. */
   reasoningEffort: z.string().trim().min(1).max(64).optional(),
   /** Canonical provider/model identity (#405) — the normalised `provider/model`

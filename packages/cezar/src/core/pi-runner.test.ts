@@ -87,6 +87,52 @@ describe('a dry-run pi session emits normalized AgentEvents', () => {
   });
 });
 
+describe('pi mid-session model switch (#21)', () => {
+  const saved = process.env.CEZ_DRY_RUN;
+  let cwd: string;
+
+  beforeEach(() => {
+    process.env.CEZ_DRY_RUN = '1'; // the shared mock answers `set_model`
+    cwd = mkdtempSync(join(tmpdir(), 'cez-pi-set-model-'));
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CEZ_DRY_RUN;
+    else process.env.CEZ_DRY_RUN = saved;
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  async function withSession(body: (session: ReturnType<PiRunner['startSession']>) => Promise<void>): Promise<void> {
+    const session = new PiRunner().startSession({ userPrompt: 'go', cwd, timeoutMs: 20_000 });
+    try {
+      await body(session);
+    } finally {
+      session.interrupt();
+      await session.result.catch(() => {});
+    }
+  }
+
+  it('switches the live session and resolves with the model pi confirmed', async () => {
+    await withSession(async (session) => {
+      expect(session.setModel).toBeTypeOf('function');
+      await expect(session.setModel!('anthropic/claude-sonnet-5-5')).resolves.toEqual({ model: 'anthropic/claude-sonnet-5-5' });
+    });
+  });
+
+  it('refuses an unconfigured model with pi\'s own error', async () => {
+    await withSession(async (session) => {
+      const result = await session.setModel!('anthropic/missing-model');
+      expect(result).toEqual({ error: expect.stringContaining('Model not found') });
+    });
+  });
+
+  it('refuses a model without a provider before it reaches pi', async () => {
+    await withSession(async (session) => {
+      const result = await session.setModel!('sonnet');
+      expect(result).toEqual({ error: expect.stringContaining('expected provider/model') });
+    });
+  });
+});
+
 describe('pi RPC argv', () => {
   it('uses pi RPC mode, exact session selection, provider/model, and pi tool names', () => {
     expect(

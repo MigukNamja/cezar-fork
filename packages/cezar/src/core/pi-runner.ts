@@ -13,6 +13,7 @@ import type {
   SessionOptions,
 } from './agent-runner.js';
 import { assertReasoningEffortSupported, trackChildExit } from './agent-runner.js';
+import { parseModelIdentity } from './model-identity.js';
 import { buildChildEnv } from './agent-env.js';
 import { readNdjson } from './ndjson.js';
 import { assistantFailure, createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
@@ -110,6 +111,33 @@ export class PiRunner implements AgentRunner {
         return false;
       }
     };
+    // Mid-session model switches (#21): one pending request per RPC id, resolved by the read loop
+    // from pi's `set_model` response (success = the Model object, failure = its error string).
+    let setModelSeq = 0;
+    const pendingSetModels = new Map<string, (result: { model: string } | { error: string }) => void>();
+    const resolveAllSetModels = (error: string): void => {
+      for (const [id, resolve] of pendingSetModels) {
+        pendingSetModels.delete(id);
+        resolve({ error });
+      }
+    };
+    const setModel = (model: string): Promise<{ model: string } | { error: string }> => {
+      const identity = parseModelIdentity(model);
+      if (!identity) return Promise.resolve({ error: `cannot switch pi to '${model}' — expected provider/model` });
+      if (!open) return Promise.resolve({ error: 'the pi session is closed' });
+      const id = `cezar-set-model-${++setModelSeq}`;
+      return new Promise((resolve) => {
+        pendingSetModels.set(id, resolve);
+        const guard = setTimeout(() => resolveAllSetModels(`pi did not answer the model switch to ${model}`), KILL_GRACE_MS);
+        guard.unref?.();
+        if (!write({ id, type: 'set_model', provider: identity.provider, modelId: identity.model })) {
+          clearTimeout(guard);
+          pendingSetModels.delete(id);
+          resolve({ error: 'the pi session is closed' });
+        }
+      });
+    };
+    child.on('exit', () => resolveAllSetModels('the pi session exited'));
     const sendMessage = (content: ContentBlock[]): boolean => {
       const { message, images } = toPiPrompt(content);
       if (autoEndTimer) {
@@ -183,7 +211,23 @@ export class PiRunner implements AgentRunner {
           emitUi(value);
           if (!isRecord(value)) continue;
 
-          if (value.type === 'response' && value.command === 'get_state' && value.success === true && isRecord(value.data)) {
+          if (value.type === 'response' && value.command === 'set_model') {
+            // The engine's mid-session switch (#21), answered by pi with the new Model object or
+            // an error string. Resolving the matching pending request is the whole handling.
+            const key = typeof value.id === 'string' && pendingSetModels.has(value.id)
+              ? value.id
+              : [...pendingSetModels.keys()][0];
+            const pending = key === undefined ? undefined : pendingSetModels.get(key);
+            pendingSetModels.delete(key ?? '');
+            if (!pending) continue;
+            if (value.success === true && isRecord(value.data)) {
+              const provider = string(value.data.provider);
+              const id = string(value.data.id);
+              pending({ model: provider && id ? `${provider}/${id}` : id ?? '' });
+            } else {
+              pending({ error: rpcError(value) });
+            }
+          } else if (value.type === 'response' && value.command === 'get_state' && value.success === true && isRecord(value.data)) {
             const discovered = string(value.data.sessionId);
             if (discovered && discovered !== sessionId) {
               sessionId = discovered;
@@ -278,6 +322,7 @@ export class PiRunner implements AgentRunner {
       end,
       interrupt,
       hardStop,
+      setModel,
       pid: child.pid,
       get open() {
         return open;
@@ -382,7 +427,8 @@ function assistantMessageText(value: unknown): string | undefined {
 
 function rpcError(value: Record<string, unknown>): string {
   const error = isRecord(value.error) ? value.error : undefined;
-  return string(error?.message) ?? string(value.message) ?? `pi RPC command ${string(value.command) ?? 'unknown'} failed`;
+  // pi's RPC failures carry a plain `error` string too (e.g. set_model's "Model not found: …").
+  return string(error?.message) ?? string(value.message) ?? string(value.error) ?? `pi RPC command ${string(value.command) ?? 'unknown'} failed`;
 }
 
 function waitForExit(child: ChildProcessWithoutNullStreams): Promise<number | null> {

@@ -6266,6 +6266,42 @@ export class RunManager {
   }
 
   /**
+   * A model picked while the run is queued or its session is open (#21). Persisted as the run's
+   * model plus a `modelPickedAt` stamp so later continuations prefer it over the owning step's
+   * pin (#1488). A backend that can switch a LIVE session (`setModel`, pi) switches at once;
+   * the others keep the running turn on its model, and the thread note says which happened —
+   * silent continuation on the old model while the badge shows the new one is the defect.
+   */
+  async setRunModel(runId: string, model: string): Promise<{ ok: boolean; error?: string }> {
+    const run = this.store.getRun(runId);
+    if (!run) return { ok: false, error: 'not found' };
+    if (agentModelsLocked(this.repoRoot) && model.trim()) return { ok: false, error: AGENT_MODELS_LOCKED_ERROR };
+    const runner = run.runner ?? 'claude';
+    if (model && modelConflictsWithRunner(model, runner)) return { ok: false, error: `model '${model}' is not a ${runner} model` };
+    const picked = model.trim() ? model : undefined;
+    const label = picked ?? 'the backend default';
+    let appliedNow: string | undefined;
+    const state = this.active.get(runId);
+    const session = state && !state.cancelled ? state.session : undefined;
+    if (picked && session?.open && typeof session.setModel === 'function') {
+      const switched = await session.setModel(picked);
+      // A refused switch (pi: unknown model) changes nothing — the pick would be re-refused at
+      // every restart, so the record keeps its model and the user sees why.
+      if ('error' in switched) return { ok: false, error: switched.error };
+      appliedNow = switched.model;
+    }
+    this.store.updateRun(runId, { model: picked, modelPickedAt: new Date().toISOString() });
+    const message = appliedNow
+      ? `model switched to ${appliedNow} — the next turn runs on it`
+      : session?.open
+        ? `model set to ${label} — the running turn keeps its model; ${label} applies when this session next restarts`
+        : `model set to ${label} — applies when the task next runs`;
+    this.store.appendEvent(runId, { type: 'lifecycle', tone: 'info', message });
+    this.store.flush();
+    return { ok: true };
+  }
+
+  /**
    * "Continue" (spec 003): reopen a finished run's claude session in-process
    * (`claude --resume <sessionId>`) as a new synthetic step. The session then
    * behaves exactly like an interactive step: `waiting` after each turn,
@@ -6406,7 +6442,7 @@ export class RunManager {
       this.store.updateRun(runId, {
         ...(opts.runner !== undefined ? { runner: opts.runner } : {}),
         ...(opts.model !== undefined
-          ? { model: opts.model === '' ? undefined : opts.model }
+          ? { model: opts.model === '' ? undefined : opts.model, modelPickedAt: undefined }
           : inheritedPinIsForeign
             ? { model: undefined }
             : {}),
@@ -9780,7 +9816,12 @@ export class RunManager {
     // instead of letting the backend silently substitute its default.
     let backendModel: string | undefined;
     // The task's model was picked for the task's runner; a step on another runner gets its own default.
-    let stepModel = agentModelsLocked(this.repoRoot) ? undefined : step.model ?? (stepBackend === taskBackend ? input.model : undefined);
+    // A mid-run pick (#21) is the user's newest word: it outranks the run-start `input.model`
+    // snapshot for steps that carry no model of their own, or the next step would silently run
+    // the model the user replaced. A stamp with no model is the deliberate reset to auto.
+    const stamped = !agentModelsLocked(this.repoRoot) && stepBackend === taskBackend && this.store.getRun(runId)?.modelPickedAt !== undefined;
+    const midRunPick = stamped ? this.store.getRun(runId)?.model : input.model;
+    let stepModel = agentModelsLocked(this.repoRoot) ? undefined : step.model ?? (stepBackend === taskBackend ? midRunPick : undefined);
     if (stepBackend === 'antigravity' && step.reasoningEffort && !agentModelsLocked(this.repoRoot)) {
       const models = await antigravityModelIds();
       if (state.cancelled) return 'cancelled';

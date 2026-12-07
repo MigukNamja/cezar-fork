@@ -58,6 +58,27 @@ describe('resolveContinuationModel', () => {
     });
     expect(resolveContinuationModel(r, 'continue-2', 's1', 'claude')).toBe('sonnet');
   });
+
+  // #21 — a model picked WHILE the session runs is the user's newest explicit word, so it
+  // outranks the pin of the step that owns the session; a later stamp still wins over it.
+  it('a mid-run pick outranks the owning step\'s pin (#21)', () => {
+    const r = record({ model: 'sonnet', modelPickedAt: '2026-12-07T00:00:00.000Z' });
+    expect(resolveContinuationModel(r, 'continue-1', 's1', 'claude')).toBe('sonnet');
+  });
+
+  it('a mid-run pick of \'\' resets to the backend default (#21)', () => {
+    const r = record({ model: undefined, modelPickedAt: '2026-12-07T00:00:00.000Z' });
+    expect(resolveContinuationModel(r, 'continue-1', 's1', 'claude')).toBeUndefined();
+  });
+
+  it('a pick stamped on the turn still outranks the mid-run pick (#21)', () => {
+    const r = record({
+      model: 'sonnet',
+      modelPickedAt: '2026-12-07T00:00:00.000Z',
+      steps: [step('work', { sessionId: 's1' }), step('continue-1', { model: 'opus' })],
+    });
+    expect(resolveContinuationModel(r, 'continue-1', 's1', 'claude')).toBe('opus');
+  });
 });
 
 describe('continuation model wiring (dry run)', () => {
@@ -155,5 +176,43 @@ describe('continuation model wiring (dry run)', () => {
     }
     // A locked turn stamps no model, so unlocking later falls back to the step's pin, not 'auto'.
     expect(store.getRun(id)?.steps.find((s) => s.id === 'continue-1')).not.toHaveProperty('model');
+  }, 60_000);
+
+  // #21 — a model picked WHILE the run works must reach the next step of the SAME workflow run,
+  // not just continuations: the run-start input.model snapshot must not silently win.
+  const midRunWorkflow: WorkflowDef = {
+    name: 'step-model-mid-run',
+    source: 'built-in',
+    steps: [
+      { id: 'work', prompt: '{{task}}' },
+      { id: 'pause', command: 'sleep 1' },
+      { id: 'verify', prompt: '{{task}}' },
+      // A trailing check so the run settles instead of parking `waiting` after its last agent step.
+      { id: 'finish', command: 'true' },
+    ],
+  };
+
+  async function startedMidRun(): Promise<string> {
+    writeFileSync(argsFile, '', 'utf8');
+    const record = manager.startRun(midRunWorkflow, { task: 'do the thing', model: 'opus' });
+    await waitFor(() => invocations().length >= 1, 'first step');
+    return record.id;
+  }
+
+  it('the next workflow step runs on a model picked mid-run (#21)', async () => {
+    const id = await startedMidRun();
+    expect(modelOf(invocations()[0])).toBe('opus');
+    expect(manager.setRunModel(id, 'sonnet')).resolves.toEqual({ ok: true });
+    await waitFor(() => TERMINAL.has(store.getRun(id)?.status ?? ''), 'run end');
+    expect(invocations().length).toBe(2);
+    expect(modelOf(invocations()[1])).toBe('sonnet');
+  }, 60_000);
+
+  it('a mid-run pick of \'\' sends the next step to the backend default (#21)', async () => {
+    const id = await startedMidRun();
+    expect(manager.setRunModel(id, '')).resolves.toEqual({ ok: true });
+    await waitFor(() => TERMINAL.has(store.getRun(id)?.status ?? ''), 'run end');
+    expect(invocations().length).toBe(2);
+    expect(modelOf(invocations()[1])).toBeUndefined();
   }, 60_000);
 });

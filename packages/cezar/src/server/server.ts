@@ -1125,11 +1125,14 @@ const uiStateSchema = z
   })
   .passthrough();
 
-// Editable titles (#389), and the initial prompt while the run is still queued
-// (#472 — rejected with 409 on any other status by the handler).
+// Editable titles (#389), the initial prompt while the run is still queued
+// (#472 — rejected with 409 on any other status by the handler), and the model picked while the
+// run is queued or its session is open (#21 — settled runs pick their model on Continue).
 const patchRunSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   task: z.string().trim().min(1).max(100_000).optional(),
+  // '' is the explicit reset to the backend default, like continueInputSchema's model.
+  model: z.string().max(200).optional(),
 });
 
 // `POST /runs/:id/pr`: `draft` defaults to true — a bodyless POST still opens the draft PR every
@@ -5807,6 +5810,16 @@ export function createAppParts(deps: ServerDeps) {
           titleSummary: parsed.data.title,
           titleOrigin: 'user',
         });
+      }
+      if (parsed.data.model !== undefined) {
+        // #21 — a model picked mid-run. Settled runs already pick their model on Continue (the
+        // composer's editable pill posts /continue), so this answers 409 there to keep ONE path.
+        const current = store.getRun(id);
+        if (!current || !['queued', 'running', 'waiting'].includes(current.status)) {
+          return c.json({ error: 'this run has ended — pick the model when you continue it' }, 409);
+        }
+        const result = await manager.setRunModel(id, parsed.data.model);
+        if (!result.ok) return c.json({ error: result.error }, result.error === 'not found' ? 404 : 409);
       }
       return c.json(store.getRun(id));
     })

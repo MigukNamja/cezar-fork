@@ -15,10 +15,13 @@ export function resolveContinuationModel(
   backend: string,
 ): string | undefined {
   if (!record) return undefined;
-  const asModel = (value: string): string | undefined => (value === '' ? undefined : value);
+  const asModel = (value: string | undefined): string | undefined => (value === undefined || value === '' ? undefined : value);
   // An explicit pick in the Continue composer is stamped on the new turn's own step.
   const explicit = record.steps.find((s) => s.id === turnStepId)?.model;
   if (explicit !== undefined) return asModel(explicit);
+  // A mid-session pick (#21) is the user's newest explicit word: it outranks the pin of the step
+  // that owns the session. `modelPickedAt` is cleared when a later explicit pick is stamped.
+  if (record.modelPickedAt !== undefined) return asModel(record.model);
   // A fresh session (backend or account switch) owns no step: the run's model applies.
   if (sessionId === undefined) return record.model;
   const sameSession = record.steps.filter((s) => s.sessionId === sessionId && s.id !== turnStepId);

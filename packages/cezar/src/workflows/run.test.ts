@@ -866,6 +866,110 @@ describe('RunManager.continueRun override', () => {
   });
 });
 
+/**
+ * `setRunModel` (#21): the composer's model pick WHILE a session runs. It persists as the run's
+ * model plus a `modelPickedAt` stamp so later continuations prefer it over the pin of the step
+ * that owns the session — and an explicit Continue pick (stamped on the new turn's step) clears
+ * the stamp so the newest explicit word always wins.
+ */
+describe('RunManager.setRunModel (#21)', () => {
+  let repoRoot: string;
+  let store: RunStore;
+  let manager: RunManager;
+
+  beforeEach(() => {
+    repoRoot = mkdtempSync(join(tmpdir(), 'cez-set-model-'));
+    store = RunStore.open(join(repoRoot, '.ai/cezar'));
+    manager = new RunManager(store, repoRoot);
+    (manager as unknown as { runContinuation: () => Promise<void> }).runContinuation = async () => {};
+  });
+
+  afterEach(() => {
+    manager.dispose();
+    store.flush();
+    rmSync(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  /** A waiting run with a live claude/sonnet session on step s1. */
+  function waitingRun(): string {
+    const record = store.createRun({
+      title: 't',
+      workflow: 'quick-task',
+      task: 't',
+      runner: 'claude',
+      model: 'sonnet',
+      steps: [{ id: 's1', name: 'Work', kind: 'agent' }],
+    });
+    store.updateRun(record.id, { status: 'waiting' });
+    store.updateStep(record.id, 's1', { sessionId: 'sess-1', backend: 'claude', model: 'sonnet' });
+    return record.id;
+  }
+
+  it('persists the pick, the picked-at stamp, and a thread note', async () => {
+    const id = waitingRun();
+    expect(await manager.setRunModel(id, 'opus')).toEqual({ ok: true });
+    const after = store.getRun(id);
+    expect(after?.model).toBe('opus');
+    expect(after?.modelPickedAt).toBeTruthy();
+    const note = store.readEvents(id).find((e) => e.type === 'lifecycle' && typeof e.message === 'string' && e.message.includes('opus'));
+    expect(note).toBeTruthy();
+  });
+
+  it('an implicit Continue keeps the stamp (it is what carries the pick forward)', async () => {
+    const id = waitingRun();
+    await manager.setRunModel(id, 'opus');
+    store.updateRun(id, { status: 'done', finishedAt: new Date().toISOString() });
+    expect(manager.continueRun(id, { text: 'keep going' })).toEqual({ ok: true });
+    const after = store.getRun(id);
+    expect(after?.modelPickedAt).toBeTruthy();
+    // The step's own stamp stays empty, so resolution falls through to the run-level pick.
+    expect(after?.steps.find((s) => s.id === 'continue-1')?.model).toBeUndefined();
+  });
+
+  it("'' resets to auto and still stamps the pick", async () => {
+    const id = waitingRun();
+    expect(await manager.setRunModel(id, '')).toEqual({ ok: true });
+    const after = store.getRun(id);
+    expect(after?.model).toBeUndefined();
+    expect(after?.modelPickedAt).toBeTruthy();
+  });
+
+  it('an explicit Continue pick clears the mid-run stamp (newest word wins)', async () => {
+    const id = waitingRun();
+    await manager.setRunModel(id, 'opus');
+    store.updateRun(id, { status: 'done', finishedAt: new Date().toISOString() });
+    expect(manager.continueRun(id, { model: 'haiku' })).toEqual({ ok: true });
+    const after = store.getRun(id);
+    expect(after?.model).toBe('haiku');
+    expect(after?.modelPickedAt).toBeUndefined();
+    expect(after?.steps.find((s) => s.id === 'continue-1')?.model).toBe('haiku');
+  });
+
+  it('refuses a model that is recognizably another runner\'s preset', async () => {
+    const id = waitingRun();
+    const result = await manager.setRunModel(id, 'gpt-5.1-codex');
+    expect(result.ok).toBe(false);
+    expect(store.getRun(id)?.model).toBe('sonnet');
+    expect(store.getRun(id)?.modelPickedAt).toBeUndefined();
+  });
+
+  it('refuses while the model policy is locked', async () => {
+    const id = waitingRun();
+    process.env.CEZ_AGENT_MODELS_LOCKED = '1';
+    try {
+      const result = await manager.setRunModel(id, 'opus');
+      expect(result.ok).toBe(false);
+      expect(store.getRun(id)?.model).toBe('sonnet');
+    } finally {
+      delete process.env.CEZ_AGENT_MODELS_LOCKED;
+    }
+  });
+
+  it('not found for an unknown run', async () => {
+    expect(await manager.setRunModel('nope', 'opus')).toEqual({ ok: false, error: 'not found' });
+  });
+});
+
 describe('reasoning effort resolution', () => {
   const workflow: WorkflowDef = {
     name: 'mixed',
