@@ -65,10 +65,12 @@ describe('lease owner identity', () => {
     // A record that names neither, or names a kernel that is not this one, is never judged on its
     // start time: the token would be a guess about somebody else's process.
     const noBoot = { pid: process.pid, start, pidNamespace: own!.pidNamespace };
-    const otherKernel = { pid: process.pid, start, boot: own!.boot, pidNamespace: FOREIGN_NAMESPACE };
+    const otherKernel = { pid: process.pid, start, host: own!.host, boot: own!.boot, pidNamespace: FOREIGN_NAMESPACE };
+    const otherHost = { pid: process.pid, start, host: 'another-machine', boot: own!.boot, pidNamespace: own!.pidNamespace };
     expect(verdict(noBoot, 60_000, Date.now() - 120_000).held).toBe(false);
     expect(verdict(noBoot).held).toBe(true);
     expect(verdict(otherKernel).held).toBe(true);
+    expect(verdict(otherHost).held).toBe(true);
     expect(verdict(unprobeable()).held).toBe(false);
   });
 });
