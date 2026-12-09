@@ -56,8 +56,8 @@ function renderOverview(props: Partial<ComponentProps<typeof TasksOverview>> = {
               runs={[]}
               view="active"
               now={NOW}
-              // Every column open, so the cell assertions below read the whole row; the Mem
-              // default (folded) has its own test.
+              // Every column open, so the cell assertions below read the whole row; the Plan limit
+              // default (hidden) has its own test.
               expandedColumns={{ branch: true, memory: true }}
               {...props}
               onViewChange={onViewChange}
@@ -165,7 +165,7 @@ describe('TasksOverview — the table reads in time order', () => {
 })
 
 describe('TasksOverview — the table', () => {
-  it('starts with Branch folded while keeping fixed columns and an in-place restore control', () => {
+  it('starts with Branch hidden — no col, no header, no cell — and the Columns menu restores it', async () => {
     const onToggleColumn = vi.fn()
     renderOverview({
       expandedColumns: {},
@@ -173,27 +173,23 @@ describe('TasksOverview — the table', () => {
       runs: [run({ id: 'fresh', branch: 'feat/fresh-workspace' })],
     })
 
-    const branchHeader = document.querySelector<HTMLElement>('th[data-column-id="branch"]')
-    expect(branchHeader?.getAttribute('data-folded')).toBe('true')
-    const restore = within(branchHeader as HTMLElement).getByRole('button', {
-      name: 'Expand Branch column',
-      pressed: false,
-    })
-    expect(restore.tagName).toBe('BUTTON')
-    fireEvent.click(restore)
-    expect(onToggleColumn).toHaveBeenCalledWith('branch')
-    expect(location()).toBe('/')
-
-    expect(tableRow('fresh')?.querySelector('td[data-column-id="branch"]')?.textContent).toBe('')
-    expect(tableRow('fresh')?.querySelector('td[data-column-id="branch"]')?.getAttribute('aria-hidden')).toBe(
-      'true',
-    )
-    expect(document.querySelector('col[data-column-id="branch"]')?.getAttribute('style')).toContain('42px')
+    expect(document.querySelector('th[data-column-id="branch"]')).toBeNull()
+    expect(document.querySelector('col[data-column-id="branch"]')).toBeNull()
+    expect(tableRow('fresh')?.querySelector('td[data-column-id="branch"]')).toBeNull()
     expect(document.querySelector('th[data-column-id="status"] button')).toBeNull()
     expect(document.querySelector('th[data-column-id="task"] button')).toBeNull()
     expect(document.querySelector('[data-slot="tasks-table"] table')?.className).not.toContain('min-w-[1040px]')
-    // The floor follows the folded state: Branch folded (42px) is what the default already has.
+    // The floor follows the hidden state: a hidden column contributes nothing to the minimum.
     expect(document.querySelector<HTMLElement>('[data-slot="tasks-table"] table')?.style.minWidth).toMatch(/^\d+px$/)
+
+    const trigger = screen.getByRole('button', { name: 'Columns' })
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    const items = await screen.findAllByRole('menuitemcheckbox')
+    expect(items.find((item) => item.textContent === 'Branch')?.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(items.find((item) => item.textContent === 'Branch') as HTMLElement)
+    expect(onToggleColumn).toHaveBeenCalledWith('branch')
+    expect(location()).toBe('/')
   })
 
   it('floors the fixed table at the Task column minimum instead of collapsing titles to 0px', () => {
@@ -215,7 +211,7 @@ describe('TasksOverview — the table', () => {
       runs: [run({ id: 'pending-columns' })],
     })
 
-    const branch = screen.getByRole('button', { name: 'Fold Branch column', pressed: true })
+    const branch = screen.getByRole('button', { name: 'Hide Branch column', pressed: true })
     expect((branch as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(branch)
     expect(onToggleColumn).not.toHaveBeenCalled()
@@ -316,7 +312,8 @@ describe('TasksOverview — the table', () => {
       ],
     })
 
-    // Status | Task | Workflow | Branch | ± | PR | IN/OUT | Cost | Plan limit (folded) | CPU | Mem | Started
+    // Status | Task | Workflow | Branch | ± | PR | IN/OUT | Cost | CPU | Mem | Started
+    // (Plan limit is hidden by default and leaves no cell.)
     expect(cellsOf('full')).toEqual([
       'needs review',
       'Structured changes endpoint',
@@ -326,7 +323,6 @@ describe('TasksOverview — the table', () => {
       '#402',
       '184.7k / 2.4k',
       '$0.31',
-      '', // Plan limit: optional, folded by default
       '—', // no live sample, CPU has no persisted peak
       '—',
       '12m',
@@ -334,7 +330,7 @@ describe('TasksOverview — the table', () => {
     // No branch, no PR, no diff recorded, no cost yet — dashes, not zeros (a pre-R2 record has
     // no diffStat, and `+0 −0` would claim a measurement that never happened). Started falls
     // back to createdAt.
-    expect(cellsOf('bare')).toEqual(['needs you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '', '—', '—', '26m'])
+    expect(cellsOf('bare')).toEqual(['needs you', 'Bare minimum', 'default', '—', '—', '—', '— / —', '—', '—', '—', '26m'])
     // The pair is two colored halves, not one string — green adds, red dels (design tokens).
     const diff = tableRow('full')?.querySelector('[data-slot="diff-stat"]')
     expect(diff?.querySelector('.text-success')?.textContent).toBe('+128')
@@ -380,7 +376,7 @@ describe('TasksOverview — the table', () => {
     const headers = [...document.querySelectorAll('[data-slot="tasks-table"] th')].map(
       (cell) => cell.textContent,
     )
-    expect(headers).toEqual(['Status', 'Task', 'Workflow', 'Branch', '±', 'Ref', '', 'CPU', 'Mem', 'Updated'])
+    expect(headers).toEqual(['Status', 'Task', 'Workflow', 'Branch', '±', 'Ref', 'CPU', 'Mem', 'Updated'])
     expect(cellsOf('hidden')).toEqual([
       '', // done: a mark, no word (Proposal 7)
       'Hidden metricsdone', // + the link's hidden aria-describedby state
@@ -388,20 +384,19 @@ describe('TasksOverview — the table', () => {
       '—',
       '—',
       '—',
-      '', // Plan limit, folded
       '—',
       '—',
       '1m',
     ])
 
     const queued = tableRow('queued-hidden') as HTMLElement
-    expect(queued.querySelectorAll('td')).toHaveLength(9)
+    expect(queued.querySelectorAll('td')).toHaveLength(8)
     expect(queued.querySelector('[data-slot="queue-note"]')?.getAttribute('colspan')).toBe('2')
     expect(queued.textContent).not.toContain('12.0k')
     expect(queued.textContent).not.toContain('$0.02')
   })
 
-  it('keeps headers and normal/queued rows logically aligned when several columns are folded', () => {
+  it('keeps headers and normal/queued rows logically aligned when several columns are hidden', () => {
     renderOverview({
       expandedColumns: { branch: false, workflow: false, cpu: false, memory: false },
       runs: [
@@ -422,22 +417,25 @@ describe('TasksOverview — the table', () => {
 
     expect(logicalRowIds('aligned')).toEqual(headerIds)
     expect(logicalRowIds('aligned-queue')).toEqual(headerIds)
-    // Both live columns folded, so the queued row folds with everyone else — no spanning note.
+    // Both live columns hidden, so the queued row hides with everyone else — no spanning note.
     expect(tableRow('aligned-queue')?.querySelector('[data-slot="queue-note"]')).toBeNull()
-    expect(document.querySelector('th[data-column-id="cpu"]')?.getAttribute('data-folded')).toBe('true')
-    expect(document.querySelector('th[data-column-id="memory"]')?.getAttribute('data-folded')).toBe('true')
+    expect(document.querySelector('th[data-column-id="cpu"]')).toBeNull()
+    expect(document.querySelector('th[data-column-id="memory"]')).toBeNull()
+    expect(tableRow('aligned')?.querySelector('td[data-column-id="workflow"]')).toBeNull()
+    expect(tableRow('aligned')?.querySelector('td[data-column-id="branch"]')).toBeNull()
   })
 
-  it('uses action-oriented names and pressed state on every optional header', () => {
+  it('uses action-oriented names and pressed state on every shown optional header', () => {
     renderOverview({
       expandedColumns: { workflow: false, branch: true },
       runs: [run({ id: 'accessible' })],
     })
 
-    expect(screen.getByRole('button', { name: 'Expand Workflow column', pressed: false })).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'Fold Branch column', pressed: true })).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'Fold CPU column', pressed: true })).not.toBeNull()
-    expect(document.querySelectorAll('[data-slot="tasks-table"] thead button')).toHaveLength(10)
+    // Hidden columns leave no header to name; shown ones say "Hide".
+    expect(screen.queryByRole('button', { name: 'Workflow column' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide Branch column', pressed: true })).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide CPU column', pressed: true })).not.toBeNull()
+    expect(document.querySelectorAll('[data-slot="tasks-table"] thead button')).toHaveLength(8)
     expect(document.querySelector('th[data-column-id="status"]')?.textContent).toBe('Status')
     expect(document.querySelector('th[data-column-id="task"]')?.textContent).toBe('Task')
   })
@@ -458,18 +456,18 @@ describe('TasksOverview — the table', () => {
     expect(expandedColumns).toEqual({ tokens: false, cost: false, branch: true })
   })
 
-  it('reuses the same folded state for archived rows and filtered results', () => {
+  it('reuses the same hidden state for archived rows and filtered results', () => {
     renderOverview({
       view: 'archived',
       expandedColumns: { workflow: false, branch: false },
       runs: [run({ id: 'archived-folded', archived: true, title: 'Needle task', workflow: 'autofix' })],
     })
 
-    expect(screen.getByRole('button', { name: 'Expand Workflow column', pressed: false })).not.toBeNull()
-    expect(tableRow('archived-folded')?.querySelector('td[data-column-id="workflow"]')?.textContent).toBe('')
+    expect(screen.queryByRole('button', { name: 'Workflow column' })).toBeNull()
+    expect(tableRow('archived-folded')?.querySelector('td[data-column-id="workflow"]')).toBeNull()
     fireEvent.change(screen.getByRole('textbox', { name: 'Search tasks' }), { target: { value: 'needle' } })
     expect(tableRow('archived-folded')).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'Expand Workflow column', pressed: false })).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Workflow column' })).toBeNull()
   })
 
   it.each([
@@ -571,29 +569,29 @@ describe('TasksOverview — the table', () => {
     expect(tableRow('q1')?.querySelector('[data-slot="queue-note"]')?.textContent).toBe('#1 in queue')
   })
 
-  it('lets the fold win over the queue note when both live columns are folded', () => {
+  it('lets hiding win over the queue note when both live columns are hidden', () => {
     renderOverview({
       expandedColumns: { cpu: false, memory: false },
       runs: [run({ id: 'q1', status: 'queued' })],
     })
 
     const row = tableRow('q1') as HTMLElement
-    // The note's nowrap text would prise both 42px columns back open on an auto-layout table.
+    // With both usage cells gone there is no column pair left for the note to span.
     expect(row.querySelector('[data-slot="queue-note"]')).toBeNull()
-    expect(row.querySelector('td[data-column-id="cpu"]')?.getAttribute('data-folded')).toBe('true')
-    expect(row.querySelector('td[data-column-id="memory"]')?.getAttribute('data-folded')).toBe('true')
+    expect(row.querySelector('td[data-column-id="cpu"]')).toBeNull()
+    expect(row.querySelector('td[data-column-id="memory"]')).toBeNull()
     expect(row.textContent).not.toContain('in queue')
   })
 
   it.each([
     ['CPU', { cpu: true, memory: false }],
     ['Mem', { cpu: false, memory: true }],
-  ])('still shows the queue note while %s is expanded to carry it', (_label, expandedColumns) => {
+  ])('still shows the queue note while %s is shown to carry it', (_label, expandedColumns) => {
     renderOverview({ expandedColumns, runs: [run({ id: 'q1', status: 'queued' })] })
 
     const note = tableRow('q1')?.querySelector('[data-slot="queue-note"]')
     expect(note?.textContent).toBe('#1 in queue')
-    expect(note?.getAttribute('colspan')).toBe('2')
+    expect(note?.getAttribute('colspan')).toBe('1')
   })
 
   it('keeps queue numbers stable under search — the engine does not care what you typed', () => {
@@ -1076,14 +1074,14 @@ describe('TasksOverview — empty and loading states', () => {
 })
 
 describe('TasksOverview — mobile cards and FAB', () => {
-  it('keeps mobile metadata unchanged when its desktop columns are folded', () => {
+  it('keeps mobile metadata unchanged when its desktop columns are hidden', () => {
     renderOverview({
       expandedColumns: { workflow: false, branch: false },
       runs: [run({ id: 'folded-mobile', workflow: 'autofix', branch: 'feat/mobile-stays' })],
     })
 
-    expect(tableRow('folded-mobile')?.querySelector('td[data-column-id="workflow"]')?.textContent).toBe('')
-    expect(tableRow('folded-mobile')?.querySelector('td[data-column-id="branch"]')?.textContent).toBe('')
+    expect(tableRow('folded-mobile')?.querySelector('td[data-column-id="workflow"]')).toBeNull()
+    expect(tableRow('folded-mobile')?.querySelector('td[data-column-id="branch"]')).toBeNull()
     expect(card('folded-mobile')?.textContent).toContain('autofix')
     expect(card('folded-mobile')?.textContent).toContain('feat/mobile-stays')
   })
@@ -1412,11 +1410,14 @@ describe('TasksOverviewRoute — wired to the app', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    const restore = await screen.findByRole('button', { name: 'Expand Branch column', pressed: false })
-    restore.focus()
-    fireEvent.click(restore)
-    const fold = await screen.findByRole('button', { name: 'Fold Branch column', pressed: true })
-    expect(document.activeElement).toBe(fold)
+    const trigger = await screen.findByRole('button', { name: 'Columns' })
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    // Hidden means no header — the restore control is the Columns menu.
+    const branchItem = await screen.findByRole('menuitemcheckbox', { name: 'Branch' })
+    expect(branchItem.getAttribute('aria-checked')).toBe('false')
+    branchItem.focus()
+    fireEvent.click(branchItem)
     const put = await waitFor(() => {
       const call = fetchMock.mock.calls.find(
         ([path, options]) => String(path) === '/api/v1/workspace/ui-state' && options?.method === 'PUT',
@@ -1442,7 +1443,7 @@ describe('TasksOverviewRoute — wired to the app', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    expect(await screen.findByRole('button', { name: 'Fold Branch column', pressed: true })).not.toBeNull()
+    expect(await screen.findByRole('button', { name: 'Hide Branch column', pressed: true })).not.toBeNull()
   })
 
   it('posts to /api/v1/runs/archive-finished and refetches the authoritative list', async () => {

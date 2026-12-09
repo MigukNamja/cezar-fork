@@ -44,7 +44,7 @@ export function useTaskTableColumns(): {
 
   const toggleColumn = React.useCallback(
     (id: TaskColumnId) => {
-      if (!TASK_COLUMNS.find((column) => column.id === id)?.canFold) return
+      if (!TASK_COLUMNS.find((column) => column.id === id)?.canHide) return
 
       const current = queryClient.getQueryData<WorkspaceUiState>(workspaceQueryKeys.uiState)
       // A shallow taskTable write can only preserve forward-compatible siblings after the

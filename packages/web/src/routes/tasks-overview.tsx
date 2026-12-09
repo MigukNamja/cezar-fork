@@ -6,19 +6,9 @@ import {
   ArchiveIcon,
   CheckCheckIcon,
   ChevronsLeftIcon,
-  ChevronsRightIcon,
-  Clock3Icon,
-  CoinsIcon,
   Columns3Icon,
-  CpuIcon,
-  DollarSignIcon,
-  FileDiffIcon,
-  GaugeIcon,
   InfoIcon,
-  GitBranchIcon,
   ListChecksIcon,
-  LinkIcon,
-  MemoryStickIcon,
   PencilIcon,
   PlusIcon,
   ScaleIcon,
@@ -74,14 +64,12 @@ import { deriveAttention, isIdleClosed, type Attention } from '@/lib/attention'
 import { isReadDoneItem, isUnread, unreadDoneCount } from '@/lib/read-state'
 import {
   CONTROLS_COLUMN_WIDTH_PX,
-  FOLDED_COLUMN_WIDTH_PX,
   isColumnExpanded,
   normalizeExpandedColumns,
   tableMinWidth,
   taskColumnsForCapabilities,
   type NormalizedExpandedColumns,
   type TaskColumnDefinition,
-  type TaskColumnIcon,
   type TaskColumnId,
 } from '@/lib/task-columns'
 import {
@@ -183,7 +171,7 @@ export function TasksOverview({
   planUsage,
   defaultRunner,
 }: {
-  /** Plan-limit consumers (one query for the list); undefined until it answers or while folded. */
+  /** Plan-limit consumers (one query for the list); undefined until it answers or while hidden. */
   planUsage?: PlanUsageConsumerWindow[]
   /** The project's default runner, for rows that did not pick one ("not reported" vs "not measured yet"). */
   defaultRunner?: string
@@ -326,6 +314,12 @@ export function TasksOverview({
     [showTokens, showCost, sortBy],
   )
   const unread = React.useMemo(() => unreadDoneCount(all), [all])
+  // Hidden columns leave no col, no header and no cell, so spacers and section rows span only the
+  // columns that actually render.
+  const visibleColumns = React.useMemo(
+    () => columns.filter((column) => isColumnExpanded(column.id, expandedColumns)),
+    [columns, expandedColumns],
+  )
   const tableWindow = useWindowedRows<HTMLTableSectionElement>(items.length)
   // The archived view withholds the pin, the same call `runActionFlags` makes for the thread
   // header (`pin: !run.archived`): `sortRuns` skips the pin comparator there and `bucketOf`
@@ -476,17 +470,9 @@ export function TasksOverview({
                     {/* The checkbox is all the controls column reserves; the quick actions float over
                         the row on hover (owner review, 2026-11-12: "the left side fell apart"). */}
                     {onTaskAction ? <col data-column-id="controls" style={{ width: `${CONTROLS_COLUMN_WIDTH_PX}px` }} /> : null}
-                    {columns.map((column) => {
-                      const expanded = isColumnExpanded(column.id, expandedColumns)
-                      return (
-                        <col
-                          key={column.id}
-                          data-column-id={column.id}
-                          data-expanded={expanded}
-                          style={{ width: expanded ? column.width : `${FOLDED_COLUMN_WIDTH_PX}px` }}
-                        />
-                      )
-                    })}
+                    {visibleColumns.map((column) => (
+                      <col key={column.id} data-column-id={column.id} style={{ width: column.width }} />
+                    ))}
                   </colgroup>
                   <thead>
                     <tr aria-rowindex={tableWindow.windowed ? 1 : undefined}>
@@ -495,11 +481,10 @@ export function TasksOverview({
                           <span className="sr-only">Task controls</span>
                         </th>
                       ) : null}
-                      {columns.map((column) => (
+                      {visibleColumns.map((column) => (
                         <TaskColumnHeader
                           key={column.id}
                           column={column}
-                          expanded={isColumnExpanded(column.id, expandedColumns)}
                           onToggle={onToggleColumn}
                           disabled={columnsPending}
                         />
@@ -507,7 +492,7 @@ export function TasksOverview({
                     </tr>
                   </thead>
                   <tbody ref={tableWindow.anchorRef} className="[&>tr:last-child>td]:border-b-0">
-                    <RowSpacer height={tableWindow.padTop} colSpan={columns.length + (onTaskAction ? 1 : 0)} />
+                    <RowSpacer height={tableWindow.padTop} colSpan={visibleColumns.length + (onTaskAction ? 1 : 0)} />
                     {items.slice(tableWindow.start, tableWindow.end).map((item, index) =>
                       item.kind === 'section' ? (
                         <tr
@@ -519,7 +504,7 @@ export function TasksOverview({
                         >
                           <th
                             scope="rowgroup"
-                            colSpan={columns.length + (onTaskAction ? 1 : 0)}
+                            colSpan={visibleColumns.length + (onTaskAction ? 1 : 0)}
                             className={cn(SECTION_LABEL_CLASS, 'border-b border-border bg-muted/40 px-3.5 py-1.5 text-left')}
                           >
                             {item.section.label} · {item.section.taskCount}
@@ -553,7 +538,7 @@ export function TasksOverview({
                         defaultRunner={defaultRunner}
                       />
                     ))}
-                    <RowSpacer height={tableWindow.padBottom} colSpan={columns.length + (onTaskAction ? 1 : 0)} />
+                    <RowSpacer height={tableWindow.padBottom} colSpan={visibleColumns.length + (onTaskAction ? 1 : 0)} />
                   </tbody>
                 </table>
               </TooltipProvider>
@@ -961,22 +946,18 @@ function Th({
   children,
   right = false,
   columnId,
-  folded = false,
 }: {
   children: React.ReactNode
   right?: boolean
   columnId: TaskColumnId
-  folded?: boolean
 }) {
   return (
     <th
       scope="col"
       data-column-id={columnId}
-      data-folded={folded || undefined}
       className={cn(
         'group/th h-[38px] border-b border-border px-2.5 text-left eyebrow whitespace-nowrap text-soft-foreground first:pl-4 last:pr-4',
         right && 'text-right',
-        folded && 'px-0 first:pl-0 last:pr-0',
       )}
     >
       {children}
@@ -986,16 +967,14 @@ function Th({
 
 function TaskColumnHeader({
   column,
-  expanded,
   onToggle,
   disabled,
 }: {
   column: TaskColumnDefinition
-  expanded: boolean
   onToggle: (id: TaskColumnId) => void
   disabled: boolean
 }) {
-  if (!column.canFold) {
+  if (!column.canHide) {
     return (
       <Th columnId={column.id} right={column.align === 'right'}>
         {column.label}
@@ -1003,40 +982,29 @@ function TaskColumnHeader({
     )
   }
 
-  const action = expanded ? 'Fold' : 'Expand'
-  const hint = expanded ? column.hint : undefined
+  const hint = column.hint
   return (
-    <Th columnId={column.id} right={column.align === 'right'} folded={!expanded}>
+    <Th columnId={column.id} right={column.align === 'right'}>
       <span className={cn('flex items-center gap-0.5', hint ? '' : 'contents')}>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            aria-label={`${action} ${column.label} column`}
-            aria-pressed={expanded}
+            aria-label={`Hide ${column.label} column`}
+            aria-pressed="true"
             disabled={disabled}
             onClick={() => onToggle(column.id)}
             className={cn(
               'inline-flex h-8 w-full items-center gap-1 rounded-sm px-0.5 text-inherit outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-60',
               column.align === 'right' ? 'justify-end' : 'justify-start',
-              !expanded && 'justify-center px-0',
             )}
           >
-            {/* The fold chevron is a hover/focus affordance, not a header glyph (Proposal 9). */}
-            {expanded ? (
-              <>
-                <span>{column.label}</span>
-                <ChevronsLeftIcon className={FOLD_CHEVRON_CLASS} aria-hidden="true" />
-              </>
-            ) : (
-              <>
-                <TaskColumnIconView icon={column.icon} />
-                <ChevronsRightIcon className={FOLD_CHEVRON_CLASS} aria-hidden="true" />
-              </>
-            )}
+            {/* The hide chevron is a hover/focus affordance, not a header glyph (Proposal 9). */}
+            <span>{column.label}</span>
+            <ChevronsLeftIcon className={HIDE_CHEVRON_CLASS} aria-hidden="true" />
           </button>
         </TooltipTrigger>
-        <TooltipContent side="top">{column.label} · {action} column</TooltipContent>
+        <TooltipContent side="top">{column.label} · Hide column</TooltipContent>
       </Tooltip>
       {hint ? (
         <IconTooltip label={hint} side="top">
@@ -1055,38 +1023,10 @@ function TaskColumnHeader({
   )
 }
 
-function TaskColumnIconView({ icon }: { icon?: TaskColumnIcon }) {
-  const className = 'size-3.5'
-  switch (icon) {
-    case 'workflow':
-      return <WorkflowIcon className={className} aria-hidden="true" />
-    case 'branch':
-      return <GitBranchIcon className={className} aria-hidden="true" />
-    case 'diff':
-      return <FileDiffIcon className={className} aria-hidden="true" />
-    case 'reference':
-      return <LinkIcon className={className} aria-hidden="true" />
-    case 'tokens':
-      return <CoinsIcon className={className} aria-hidden="true" />
-    case 'cost':
-      return <DollarSignIcon className={className} aria-hidden="true" />
-    case 'cpu':
-      return <CpuIcon className={className} aria-hidden="true" />
-    case 'memory':
-      return <MemoryStickIcon className={className} aria-hidden="true" />
-    case 'planLimit':
-      return <GaugeIcon className={className} aria-hidden="true" />
-    case 'started':
-      return <Clock3Icon className={className} aria-hidden="true" />
-    default:
-      return null
-  }
-}
-
 /** A section header's label — the sidebar's bucket header, so `Pinned` reads the same in both. */
 const SECTION_LABEL_CLASS = 'eyebrow text-soft-foreground'
 
-const FOLD_CHEVRON_CLASS =
+const HIDE_CHEVRON_CLASS =
   'size-3 opacity-0 transition-opacity group-hover/th:opacity-70 group-focus-within/th:opacity-70 no-hover:opacity-55'
 
 /** `overflow-hidden` goes with the fixed table layout: a nowrap cell must clip, not spill. */
@@ -1114,8 +1054,8 @@ function QuietStatus({ attention, archived, className }: { attention: Attention;
 }
 
 /**
- * One "Columns" menu instead of a chevron in every header (Proposal 9): a checkbox per foldable
- * column, and a reset to the registry defaults. Folding and persistence are unchanged — this is
+ * One "Columns" menu instead of a chevron in every header (Proposal 9): a checkbox per toggleable
+ * column, and a reset to the registry defaults. Hiding and persistence are unchanged — this is
  * the same `onToggle` the headers fire.
  */
 function TaskColumnsMenu({
@@ -1129,8 +1069,8 @@ function TaskColumnsMenu({
   onToggle: (id: TaskColumnId) => void
   disabled: boolean
 }) {
-  const foldable = columns.filter((column) => column.canFold)
-  const offDefault = foldable.filter((column) => isColumnExpanded(column.id, expandedColumns) !== column.defaultExpanded)
+  const toggleable = columns.filter((column) => column.canHide)
+  const offDefault = toggleable.filter((column) => isColumnExpanded(column.id, expandedColumns) !== column.defaultExpanded)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -1140,7 +1080,7 @@ function TaskColumnsMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {foldable.map((column) => (
+        {toggleable.map((column) => (
           <DropdownMenuCheckboxItem
             key={column.id}
             data-column-id={column.id}
@@ -1270,17 +1210,17 @@ const TableRow = React.memo(function TableRow({
       {columns.map((column) => {
         if (column.id === 'memory') return null
         if (column.id === 'cpu') {
-          const cpuExpanded = isColumnExpanded('cpu', expandedColumns)
-          const memoryExpanded = isColumnExpanded('memory', expandedColumns)
-          // The queue note borrows the CPU/Mem pair, but only while there is room to borrow: the
-          // table is auto-layout, so `#N in queue` under `whitespace-nowrap` would push both folded
-          // columns back open (#821). Fold beats the note; one expanded column is enough to carry it.
-          return queuePosition !== null && (cpuExpanded || memoryExpanded) ? (
+          const cpuShown = isColumnExpanded('cpu', expandedColumns)
+          const memoryShown = isColumnExpanded('memory', expandedColumns)
+          if (!cpuShown && !memoryShown) return null
+          // The queue note borrows the CPU/Mem pair, but only while a shown column is left to
+          // carry it: the note's nowrap text would prise the hidden columns back open (#821).
+          return queuePosition !== null ? (
             <td
               key={column.id}
               data-slot="queue-note"
               data-column-id="cpu-memory"
-              colSpan={2}
+              colSpan={(cpuShown ? 1 : 0) + (memoryShown ? 1 : 0)}
               className={cn(TD_BASE, 'text-right font-mono text-meta text-soft-foreground')}
             >
               #{queuePosition} in queue
@@ -1289,17 +1229,17 @@ const TableRow = React.memo(function TableRow({
             <UsageTds
               key={column.id}
               run={run}
-              cpuExpanded={cpuExpanded}
-              memoryExpanded={memoryExpanded}
+              cpuShown={cpuShown}
+              memoryShown={memoryShown}
             />
           )
         }
+        if (!isColumnExpanded(column.id, expandedColumns)) return null
         return (
           <TaskTableCell
             key={column.id}
             gitRepo={gitRepo}
             column={column}
-            expanded={isColumnExpanded(column.id, expandedColumns)}
             run={run}
             depth={depth}
             childCount={childCount}
@@ -1325,7 +1265,6 @@ const TableRow = React.memo(function TableRow({
 function TaskTableCell({
   gitRepo,
   column,
-  expanded,
   run,
   depth,
   childCount,
@@ -1345,7 +1284,6 @@ function TaskTableCell({
   planWindows?: PlanUsageConsumerWindow[]
   defaultRunner?: string
   column: TaskColumnDefinition
-  expanded: boolean
   run: RunRecord
   depth: number
   childCount: number
@@ -1361,8 +1299,6 @@ function TaskTableCell({
   sortBy: SortBy
   gitRepo: boolean
 }) {
-  if (!expanded) return <FoldedTd column={column.id} />
-
   switch (column.id) {
     case 'status':
       return (
@@ -1460,18 +1396,6 @@ function TaskTableCell({
     case 'memory':
       return null
   }
-}
-
-function FoldedTd({ column }: { column: TaskColumnId }) {
-  return (
-    <td
-      role="presentation"
-      aria-hidden="true"
-      data-column-id={column}
-      data-folded="true"
-      className={cn(TD_BASE, 'px-0 first:pl-0 last:pr-0')}
-    />
-  )
 }
 
 /**
@@ -1615,19 +1539,19 @@ function TitleCell({
  */
 function UsageTds({
   run,
-  cpuExpanded,
-  memoryExpanded,
+  cpuShown,
+  memoryShown,
 }: {
   run: RunRecord
-  cpuExpanded: boolean
-  memoryExpanded: boolean
+  cpuShown: boolean
+  memoryShown: boolean
 }) {
   const sample = useRunUsage(run.id)
   const cells = usageCells(run, sample)
   return (
     <>
-      {cpuExpanded ? <UsageTd column="cpu" cell={cells.cpu} /> : <FoldedTd column="cpu" />}
-      {memoryExpanded ? <UsageTd column="memory" cell={cells.mem} /> : <FoldedTd column="memory" />}
+      {cpuShown ? <UsageTd column="cpu" cell={cells.cpu} /> : null}
+      {memoryShown ? <UsageTd column="memory" cell={cells.mem} /> : null}
     </>
   )
 }
