@@ -214,6 +214,8 @@ export const automationRuntimeStateSchema = z.object({
   backlogAfter: automationCursorSchema.extend({ tieBreaker: z.string() }).optional(),
   /** The cursor a widening re-poll could not get past even at the search ceiling (#982). */
   pinnedCursor: automationCursorSchema.optional(),
+  /** When a poll last found the cursor unable to move at all (#29). */
+  stalledAt: z.string().optional(),
   nextCheckAt: z.string().optional(),
   lastSuccessAt: z.string().optional(),
   /** `schedule` kind: the next occurrence's instant and the last fired one's. */
