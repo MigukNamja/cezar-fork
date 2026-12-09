@@ -137,6 +137,16 @@ describe('automation lease identity (#28)', () => {
     }
   });
 
+  it('honours a lock an older version wrote while it is fresh, and takes it over once it is stale', () => {
+    const dir = directory();
+    const path = join(dir, POLL_LOCK);
+    writeFileSync(path, JSON.stringify({ pid: process.ppid, token: 'previous', startedAt: '2026-12-08T00:00:00.000Z' }));
+    const store = AutomationStore.open(dir);
+    expect(store.acquireLease(10 * 60_000)).toBeUndefined();
+    backdate(path, 10 * 60_000 + 60_000);
+    expect(store.acquireLease(10 * 60_000)).toBeDefined();
+  });
+
   it('refreshes the lock of a live owner so a slow poller is not taken over', async () => {
     const dir = directory();
     const store = AutomationStore.open(dir, { leaseHeartbeatMs: 20 });

@@ -68,8 +68,12 @@ export function verifyLeaseOwner(owner: LeaseOwner, options: LeaseOwnerOptions):
   const differentBoot = Boolean(owner.boot && own?.boot)
     && bootIsStableId(owner.boot!) && bootIsStableId(own!.boot) && owner.boot !== own!.boot;
   if (differentBoot) return { held: false, reason: `its owner (pid ${owner.pid}) recorded a different boot` };
-  if (owner.start !== undefined && probe.known && probe.start !== undefined) {
-    // The start token is only comparable inside one kernel, and one kernel means one pid namespace.
+  // A start token means something only inside one kernel and one pid namespace, and a namespace
+  // inode is only as good as the boot it was read on. A record that names neither, or names one we
+  // cannot match, is a guess — so it degrades to its heartbeat instead of being taken over.
+  const sameKernel = Boolean(owner.boot && own?.boot && owner.boot === own.boot)
+    && Boolean(owner.pidNamespace && own?.pidNamespace && owner.pidNamespace === own.pidNamespace);
+  if (sameKernel && owner.start !== undefined && probe.known && probe.start !== undefined) {
     if (probe.start !== owner.start) return { held: false, reason: `pid ${owner.pid} is a different process now` };
     return { held: true, reason: `its owner (pid ${owner.pid}) is live` };
   }

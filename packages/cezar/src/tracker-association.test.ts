@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrackerAssociation } from '@open-mercato/cezar-contract';
+import { ownLeaseIdentitySync } from './runtime/process-identity.ts';
 import {
   classifyTracker,
   clearTrackerAssociation,
@@ -18,6 +19,12 @@ const jira: TrackerAssociation = {
   externalId: '10000',
   externalName: 'Platform',
 };
+
+/** What a lease looks like after a restart reused its pid: same boot and namespace, an older start. */
+function recycledIncarnation(): Record<string, unknown> {
+  const own = ownLeaseIdentitySync()!;
+  return { start: 'not-when-this-process-started', boot: own.boot, host: own.host, pidNamespace: own.pidNamespace };
+}
 
 const linear: TrackerAssociation = {
   kind: 'linear',
@@ -97,7 +104,7 @@ describe('tracker association persistence', () => {
     expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
     const lock = join(dataDir, 'tracker-association.lock');
     mkdirSync(lock);
-    writeFileSync(join(lock, String(process.pid)), JSON.stringify({ start: 'not-when-this-process-started' }));
+    writeFileSync(join(lock, String(process.pid)), JSON.stringify(recycledIncarnation()));
     utimesSync(lock, new Date(0), new Date(0));
     expect(await writeTrackerAssociation(dataDir, linear)).toBe(true);
     expect(await readTrackerAssociation(dataDir)).toEqual(linear);
@@ -107,7 +114,7 @@ describe('tracker association persistence', () => {
     expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
     const lock = join(dataDir, 'tracker-association.lock');
     mkdirSync(lock);
-    writeFileSync(join(lock, String(process.ppid)), JSON.stringify({ start: 'not-this-processs-start' }));
+    writeFileSync(join(lock, String(process.ppid)), JSON.stringify(recycledIncarnation()));
     utimesSync(lock, new Date(0), new Date(0));
     expect(await writeTrackerAssociation(dataDir, linear)).toBe(true);
     expect(await readTrackerAssociation(dataDir)).toEqual(linear);
@@ -117,7 +124,7 @@ describe('tracker association persistence', () => {
     expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
     const lock = join(dataDir, 'tracker-association.lock');
     mkdirSync(lock);
-    writeFileSync(join(lock, String(process.pid)), JSON.stringify({ start: 'not-when-this-process-started' }));
+    writeFileSync(join(lock, String(process.pid)), JSON.stringify(recycledIncarnation()));
     utimesSync(lock, new Date(0), new Date(0));
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let written = false;
