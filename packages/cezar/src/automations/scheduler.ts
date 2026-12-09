@@ -141,9 +141,10 @@ export class ProjectAutomationScheduler {
         const moved = !sameCursor(current.cursor, cursor);
         /**
          * A band the search API cannot carry in full is named in state so a doctor check can see it
-         * without reading the log (#29). It covers a cursor that could not move AT ALL, and one that
-         * moved only as far as the ceiling allows — a backlog that still has to drain. A poll that
-         * passed the band entirely clears it.
+         * without reading the log (#29). Saturation is the test, not "the cursor did not move": a
+         * band bigger than the page budget leaves a backlog that has to drain over further
+         * intervals, and that is exactly what an operator needs to be told about. Any poll that
+         * clears the band stops setting it.
          */
         const stalled = exhausted;
         return {
