@@ -7,13 +7,15 @@ import {
   readFileSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import lockfile from 'proper-lockfile';
 import { renameSyncWithRetry } from '../fs-rename.ts';
+import { ownLeaseOwner, verifyLeaseOwner, type LeaseOwnerIdentity } from '../runtime/lease-owner.ts';
 import { collectSecretValues, redactDeep } from '../core/secret-redaction.ts';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   automationDefinitionSchema,
   automationDefinitionsFileSchema,
@@ -44,6 +46,11 @@ const GUARD_SUFFIX = '.guard';
  * stall we protect against, while keeping SIGKILL recovery finite and tested below.
  */
 const GUARD_STALE_MS = 15_000;
+/**
+ * How often a holder touches its own lock. The mtime is what an owner it cannot verify is judged
+ * on (#28), so a live poller whose event loop is merely busy still reads as alive.
+ */
+const LEASE_HEARTBEAT_MS = 30_000;
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
 
 type DefinitionsFile = ReturnType<typeof automationDefinitionsFileSchema.parse>;
@@ -54,8 +61,12 @@ export interface AutomationStoreOptions {
   now?: () => Date;
   /** Liveness probe for the pid recorded in the poll lock. Injected by tests only. */
   processAlive?: (pid: number) => boolean;
+  /** One line per reclaimed lock, naming the lock and the reason (#28). */
+  onLeaseReclaim?: (message: string) => void;
   /** Test-only hook for exercising a replacement between metadata validation and creation. */
   beforeLeaseMetadataWrite?: (path: string) => void;
+  /** How often a held lease is refreshed. Injected by tests only. */
+  leaseHeartbeatMs?: number;
 }
 
 export class AutomationStore {
@@ -65,6 +76,7 @@ export class AutomationStore {
   private warned = new Set<string>();
   private logSeq = 0;
   private readonly now: () => Date;
+  private readonly reclaim: (message: string) => void;
   private readonly secrets = collectSecretValues();
 
   static open(dataDir: string, options: AutomationStoreOptions = {}): AutomationStore {
@@ -78,6 +90,7 @@ export class AutomationStore {
     private readonly options: AutomationStoreOptions,
   ) {
     this.now = options.now ?? (() => new Date());
+    this.reclaim = options.onLeaseReclaim ?? ((message) => console.warn(`[cezar] ${message}`));
   }
 
   list(): AutomationDefinition[] {
@@ -447,9 +460,19 @@ export class AutomationStore {
     try {
       const existed = existsSync(path);
       const previous = existed ? readLeaseMetadata(path) : undefined;
-      const ageMs = existed ? Math.max(0, this.now().getTime() - statSync(path).mtimeMs) : 0;
-      if (previous?.pid === process.pid || (previous?.pid && (this.options.processAlive ?? isProcessAlive)(previous.pid))) {
-        throw new Error('lease is held by a live process');
+      const heldSinceMs = existed ? statSync(path).mtimeMs : 0;
+      const ageMs = Math.max(0, this.now().getTime() - heldSinceMs);
+      if (previous?.pid) {
+        const verdict = verifyLeaseOwner({ pid: previous.pid, ...previous.owner }, {
+          heldSinceMs,
+          nowMs: this.now().getTime(),
+          staleMs: staleAfterMs,
+          ...(this.options.processAlive ? { processAlive: this.options.processAlive } : {}),
+        });
+        // A pid alone never holds a lease (#28): the recorded identity decides, and the reason is
+        // logged so an operator can see which lock was reclaimed and why.
+        if (verdict.held) throw new Error(`lease is held by a live process: ${verdict.reason}`);
+        this.reclaim(`reclaimed ${basename(path)}: ${verdict.reason}`);
       }
       if (existed && !previous?.pid && ageMs < staleAfterMs) {
         throw new Error('lease metadata is not stale');
@@ -463,8 +486,13 @@ export class AutomationStore {
         }
       }
       this.options.beforeLeaseMetadataWrite?.(path);
-      writeLeaseMetadataExclusive(path, JSON.stringify({ pid: process.pid, token, startedAt: this.now().toISOString() }));
-      return new AutomationLease(path, token, releaseGuard, () => !compromised);
+      const owner = ownLeaseOwner() ?? { pid: process.pid };
+      writeLeaseMetadataExclusive(path, JSON.stringify({
+        pid: process.pid, token, startedAt: this.now().toISOString(), owner,
+      }));
+      const lease = new AutomationLease(path, token, releaseGuard, () => !compromised);
+      lease.heartbeat(this.options.leaseHeartbeatMs ?? LEASE_HEARTBEAT_MS, () => { compromised = true; });
+      return lease;
     } catch (error) {
       try { releaseGuard(); } catch { /* guard was already recovered */ }
       throw error;
@@ -604,36 +632,38 @@ function writeLeaseMetadataExclusive(path: string, contents: string): void {
   }
 }
 
-/** Metadata written by `acquireLease`, or an empty object for malformed state. */
-function readLeaseMetadata(path: string): { pid?: number; token?: string } | undefined {
+/**
+ * Metadata written by `acquireLease`, or an empty object for malformed state. `owner` is what a
+ * later contender compares against the pid it finds (#28); it is absent in a lock an older
+ * version wrote, and then the caller falls back to the pid probe and the heartbeat's age.
+ */
+function readLeaseMetadata(path: string): { pid?: number; token?: string; owner?: LeaseOwnerIdentity } | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; token?: unknown } | null;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; token?: unknown; owner?: unknown } | null;
     return {
       pid: typeof parsed?.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : undefined,
       token: typeof parsed?.token === 'string' ? parsed.token : undefined,
+      owner: leaseOwnerOf(parsed?.owner),
     };
   } catch {
     return {};
   }
 }
 
-/**
- * Signal 0 probes a pid without touching the process. `EPERM` means it exists and belongs to
- * somebody else — alive, as far as the lock is concerned. A recycled pid, or a pid from a
- * namespace we do not share, reads as alive and degrades to the age rule: never worse than not
- * looking at all.
- */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+/** Identity fields of a lock record, read defensively: a lock nobody vouches for is the safe case. */
+function leaseOwnerOf(value: unknown): LeaseOwnerIdentity | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const identity: LeaseOwnerIdentity = {};
+  for (const key of ['start', 'boot', 'host', 'pidNamespace'] as const) {
+    if (typeof record[key] === 'string' && record[key]) identity[key] = record[key] as string;
   }
+  return identity;
 }
 
 export class AutomationLease {
   private released = false;
+  private heartbeatTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly path: string,
@@ -642,12 +672,37 @@ export class AutomationLease {
     private readonly guardIsHealthy: () => boolean = () => true,
   ) {}
 
-  /** False after the lock primitive reports that another owner replaced this guard. */
-  isValid(): boolean { return !this.released && this.guardIsHealthy(); }
+  /**
+   * Touch the lock while it is still ours, so an owner this machine cannot verify is judged on its
+   * heartbeat instead of its pid (#28). A lock that now names somebody else means we were reclaimed:
+   * report it once and let the caller's `isValid()` stop the work.
+   */
+  heartbeat(intervalMs: number, onLost: () => void): void {
+    this.heartbeatTimer = setInterval(() => {
+      if (!existsSync(this.path)) return;
+      if (readLeaseMetadata(this.path)?.token === this.token) utimesSync(this.path, new Date(), new Date());
+      else onLost();
+    }, intervalMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  /**
+   * False once the lock primitive reports another owner replaced this guard, or the lock file
+   * itself names somebody else — the fencing check a caller runs before it commits (#28).
+   */
+  isValid(): boolean {
+    if (this.released || !this.guardIsHealthy()) return false;
+    try {
+      return readLeaseMetadata(this.path)?.token === this.token;
+    } catch {
+      return false;
+    }
+  }
 
   release(): void {
     if (this.released) return;
     this.released = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     try {
       const owner = JSON.parse(readFileSync(this.path, 'utf8')) as { token?: unknown };
       if (owner.token === this.token) unlinkSync(this.path);
