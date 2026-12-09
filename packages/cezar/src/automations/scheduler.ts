@@ -1,6 +1,6 @@
 import { runEventPollCycle, launchEventCandidate } from './event-poll-cycle.ts';
 import type { AutomationCoordinator } from './coordinator.ts';
-import { POLL_RECORD_CEILING } from './github-poller.ts';
+import { MAX_SATURATED_SEARCH_PAGES, POLL_RECORD_CEILING } from './github-poller.ts';
 import type { GithubCandidate, GithubPoller, GithubPollResult } from './github-poller.ts';
 import { ScheduleRunner, type ScheduleLauncher } from './schedule-runner.ts';
 import type { AutomationStore } from './store.ts';
@@ -85,6 +85,7 @@ export class ProjectAutomationScheduler {
     let climbedTo: number | undefined;
     let exhausted = false;
     let stillPinned = false;
+    let remaining: number | undefined;
     let polledState: AutomationRuntimeState = {};
     return runEventPollCycle({
       store, definition, mode, scheduled, onChange: this.handle.onChange,
@@ -93,27 +94,39 @@ export class ProjectAutomationScheduler {
         const since = state.cursor?.timestamp ?? state.baselineAt;
         const overlapSince = since ? new Date(Date.parse(since) - CURSOR_OVERLAP_MS).toISOString() : undefined;
         const drain = (maxRecords?: number) => githubRequests.run(() => github.poller.poll(github.owner, github.repo, definition,
-          maxRecords === undefined ? { since: overlapSince } : { since: overlapSince, maxRecords }));
-        const pinned = (observed: GithubPollResult): boolean =>
-          observed.truncated && laterCursor(state.cursor, observed.cursor) === state.cursor;
+          { since: overlapSince, through: state.cursor, maxPages: MAX_SATURATED_SEARCH_PAGES, ...(maxRecords === undefined ? {} : { maxRecords }) }));
+        /**
+         * The band is saturated when this poll's budget was the binding constraint, whatever the
+         * cursor did. Testing the CURSOR instead would stop the ladder dead: with the overlap no
+         * longer re-read (#29) a small budget always moves the cursor a little, so the ladder would
+         * climb never and a 150-record band would drain 25 records per interval.
+         */
+        const saturated = (observed: GithubPollResult): boolean => observed.truncated;
         let result = await drain();
         let budget = Math.min(definition.filters.maxRecords, POLL_RECORD_CEILING);
         /**
-         * A band still saturated at the ceiling is at the search API's own limit and stays pinned,
-         * so the climb is paid ONCE per pinned cursor: `pinnedCursor` records the cursor the ladder
-         * failed at, and the cursor moving off it is the recovery path that clears it.
+         * A band still saturated at the ceiling stays pinned, so the climb is paid ONCE per pinned
+         * cursor: `pinnedCursor` records the cursor the ladder failed at, and the cursor moving off
+         * it is the recovery path that clears it (#982).
+         *
+         * "Failed" now means the cursor did not move, not that the band stayed saturated. Paging
+         * through the band (#29) means a saturated band still moves the cursor a little every poll,
+         * so a marker that suppressed the climb on saturation alone would freeze the cursor at the
+         * first saturated record — the exact bug this ticket is about.
          */
         stillPinned = sameCursor(state.pinnedCursor, state.cursor);
         if (mode === 'execute' && state.cursor && !stillPinned) {
           // Safe to widen: `poll()` evaluates a contiguous prefix and takes its cursor from the last
           // evaluated observation, so a bigger budget only reaches further into the same ordered run.
-          while (pinned(result) && budget < POLL_RECORD_CEILING) {
+          while (saturated(result) && budget < POLL_RECORD_CEILING) {
             budget = Math.min(budget * 2, POLL_RECORD_CEILING);
             result = await drain(budget);
             climbedTo = budget;
           }
-          exhausted = pinned(result);
+          exhausted = saturated(result);
         }
+        /** How many records the budget could not carry; only ever set on a truncated poll (#29). */
+        remaining = exhausted ? result.remaining : undefined;
         for (const candidate of result.candidates) {
           if (candidate.event === 'pull_request.merged') github.onPullRequestClosed?.(candidate.number, 'merged');
           else if (candidate.event === 'pull_request.closed') github.onPullRequestClosed?.(candidate.number, 'closed');
@@ -124,12 +137,23 @@ export class ProjectAutomationScheduler {
       launch: (candidate: GithubCandidate) => this.launch(definition, candidate),
       persist: (result, current) => {
         const cursor = laterCursor(current.cursor, result.cursor);
+        // `sameCursor` is the identity test the marker uses, so "did not move" means the same thing.
+        const moved = !sameCursor(current.cursor, cursor);
+        /**
+         * A band the search API cannot carry in full is named in state so a doctor check can see it
+         * without reading the log (#29). Saturation is the test, not "the cursor did not move": a
+         * band bigger than the page budget leaves a backlog that has to drain over further
+         * intervals, and that is exactly what an operator needs to be told about. Any poll that
+         * clears the band stops setting it.
+         */
+        const stalled = exhausted;
         return {
           ...current, revision: definition.revision, cursor,
           frozenHighWatermark: result.truncated && cursor?.tieBreaker ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker } : undefined,
-          pinnedCursor: exhausted
-            ? cursor
-            : sameCursor(current.pinnedCursor, cursor) ? current.pinnedCursor : undefined,
+          // The marker is retired by a cursor that moves, so a poll that made progress pays the climb
+          // again even though the band is still saturated (#29).
+          pinnedCursor: !exhausted || moved ? undefined : cursor,
+          stalledAt: stalled ? new Date().toISOString() : undefined,
           lastSuccessAt: new Date().toISOString(),
           nextCheckAt: new Date(Date.now() + definition.intervalSeconds * 1000).toISOString(),
           consecutiveFailures: 0,
@@ -139,6 +163,7 @@ export class ProjectAutomationScheduler {
       reason: result => pollReason({
         climbedTo,
         exhausted,
+        remaining,
         // The marker only still describes this poll if the cursor did not move after all.
         stillPinned: stillPinned && laterCursor(polledState.cursor, result.cursor) === polledState.cursor,
         cursor: polledState.cursor,
@@ -149,6 +174,16 @@ export class ProjectAutomationScheduler {
           ...current,
           nextCheckAt: new Date(Date.now() + definition.intervalSeconds * 1000).toISOString(),
         }));
+      }
+      // A saturated band is logged twice on purpose (#29): the cycle's own `no-match` row describes
+      // the poll, this row is the alert, and it fires exactly when `persist` marks the automation
+      // stalled. Preview never writes state, so it never alerts.
+      if (mode === 'execute' && store.state(definition.id)?.stalledAt !== undefined) {
+        store.appendLog({
+          automationId: definition.id, revision: definition.revision,
+          result: 'error', reason: stallReason(definition.id, { cursor: store.state(definition.id)?.cursor, remaining }),
+        });
+        this.handle.onChange?.(definition.id, definition.revision);
       }
       return result;
     });
@@ -306,18 +341,34 @@ function isIssueEvent(event: GithubCandidate['event']): boolean {
 function pollReason(poll: {
   climbedTo?: number;
   exhausted: boolean;
+  remaining?: number;
   stillPinned: boolean;
   cursor?: { timestamp: string };
 }): string {
   if (poll.exhausted || poll.stillPinned) {
+    const backlog = poll.remaining === undefined
+      ? ''
+      : `${poll.remaining} record${poll.remaining === 1 ? '' : 's'} past it are still unread.`;
     return `The 120-second overlap band at ${poll.cursor?.timestamp} holds ${POLL_RECORD_CEILING} or more records, `
-      + 'so the cursor cannot advance past it. Narrow the automation\'s filter to let it move again; '
-      + 'until it does, the widening re-poll is skipped.';
+      + 'so this poll read as far as its page budget allows. ' + backlog;
   }
   if (poll.climbedTo !== undefined) {
     return `The overlap band was saturated; a ${poll.climbedTo}-record re-poll moved the cursor past it.`;
   }
   return 'Scheduled check completed.';
+}
+
+/**
+ * The stall row (#29). A cursor that will not move is the one outcome a `no-match` row buries, so it
+ * is raised at error level too — the automation's own name and the timestamp it is stuck at, since a
+ * doctor check or a log reader has nowhere else to read either from.
+ */
+function stallReason(automationId: string, poll: { cursor?: { timestamp: string }; remaining?: number }): string {
+  const backlog = poll.remaining === undefined
+    ? ''
+    : ` ${poll.remaining} record${poll.remaining === 1 ? '' : 's'} remain unread past it.`;
+  return `Automation ${automationId} is stuck at ${poll.cursor?.timestamp ?? 'no cursor'}: `
+    + `the overlap band holds ${POLL_RECORD_CEILING} or more records and the page budget is spent.${backlog}`;
 }
 
 /** Cursor identity — the marker only holds while the stored cursor is still the one it recorded. */

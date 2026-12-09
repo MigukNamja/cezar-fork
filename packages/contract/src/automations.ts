@@ -214,6 +214,8 @@ export const automationRuntimeStateSchema = z.object({
   backlogAfter: automationCursorSchema.extend({ tieBreaker: z.string() }).optional(),
   /** The cursor a widening re-poll could not get past even at the search ceiling (#982). */
   pinnedCursor: automationCursorSchema.optional(),
+  /** When a poll last found the cursor unable to move at all (#29). */
+  stalledAt: z.string().optional(),
   nextCheckAt: z.string().optional(),
   lastSuccessAt: z.string().optional(),
   /** `schedule` kind: the next occurrence's instant and the last fired one's. */
@@ -526,7 +528,9 @@ export const dashboardAutomationsQuerySchema = z.object({ projectId: z.string().
 export const dashboardAutomationSchema = automationListEntrySchema.pick({
   id: true, name: true, kind: true, enabled: true, nextRunAt: true,
 }).extend({
-  state: automationRuntimeStateSchema.pick({ backoffUntil: true, consecutiveFailures: true }).optional(),
+  // `stalledAt` joins the projection because a saturated overlap band is otherwise only visible in
+  // the log (#29).
+  state: automationRuntimeStateSchema.pick({ backoffUntil: true, consecutiveFailures: true, stalledAt: true }).optional(),
 });
 export type DashboardAutomation = z.infer<typeof dashboardAutomationSchema>;
 export const dashboardAutomationsSchema = z.object({

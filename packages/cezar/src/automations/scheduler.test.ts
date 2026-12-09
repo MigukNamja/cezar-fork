@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStore } from './store.ts';
+import { GithubPoller, MAX_SATURATED_SEARCH_PAGES } from './github-poller.ts';
 import { ProjectAutomationScheduler, WorkspaceAutomationScheduler, type ProjectAutomationHandle } from './scheduler.ts';
 import type { GithubAutomationDefinition } from './types.ts';
 
@@ -325,6 +326,10 @@ describe('ProjectAutomationScheduler', () => {
     await scheduler.check(definition);
     expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, {
       since: '2026-07-26T00:58:00.000Z',
+      // The durable cursor travels with the poll, so a saturated band stops spending its budget
+      // re-reading the overlap it has already seen (#29).
+      through: { timestamp: '2026-07-26T01:00:00.000Z' },
+      maxPages: MAX_SATURATED_SEARCH_PAGES,
     });
   });
 
@@ -372,10 +377,16 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
       _owner: string,
       _repo: string,
       _definition: unknown,
-      options: { since?: string; maxRecords?: number } = {},
+      options: { since?: string; maxRecords?: number; through?: { timestamp: string; tieBreaker?: string } } = {},
     ) => {
       const budget = options.maxRecords ?? 25;
-      const window = run.filter((entry) => !options.since || entry.timestamp >= options.since);
+      const window = run.filter((entry) => (!options.since || entry.timestamp >= options.since)
+        // Honour the durable cursor the way `GithubPoller.poll()` does, so a stub cannot invent a
+        // freeze the real poller no longer has (#29). Compared by timestamp AND tie-breaker, because
+        // the band's records all share one second.
+        && (!options.through || (entry.timestamp > options.through.timestamp
+          || (entry.timestamp === options.through.timestamp
+            && entry.tieBreaker > (options.through.tieBreaker ?? '')))));
       const evaluated = window.slice(0, budget);
       return {
         candidates: [],
@@ -410,7 +421,13 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
     return { store, definition, scheduler, poller, cursor };
   }
 
-  it('climbs out of the band the old code was pinned in, doubling up to the 100-record ceiling', async () => {
+  /**
+   * The band's own records are the overlap this poll has already seen, so with the durable cursor
+   * passed to the poller (#29) the hours-later record is the next thing to read and the 25-record
+   * budget reaches it in one call. What is left of #982 is the ladder for a band with records BEHIND
+   * the cursor too — see the test below.
+   */
+  it('reads past the band in one poll now that the overlap is no longer re-read', async () => {
     const beyond = { timestamp: '2026-09-11T09:31:09.000Z', tieBreaker: 'beyond' };
     // 30 label events in one second plus an hours-later record the 25-record budget never reaches.
     const { store, definition, scheduler, poller } = await pinnedAt([...band(30), beyond], band(30).at(-1)!);
@@ -418,37 +435,59 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
     await scheduler.check(definition);
 
     expect(poller.poll.mock.calls.map((call) => (call[3] as { maxRecords?: number }).maxRecords))
-      .toEqual([undefined, 50]);
+      .toEqual([undefined]);
     expect(store.state(definition.id)?.cursor).toEqual(beyond);
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
-    expect(store.logs({ automationId: definition.id })[0]?.reason)
-      .toBe('The overlap band was saturated; a 50-record re-poll moved the cursor past it.');
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
+    expect(store.logs({ automationId: definition.id })[0]?.reason).toBe('Scheduled check completed.');
   });
 
-  it('pays the climb once per pinned cursor when the band is still saturated at 100', async () => {
-    const { store, definition, scheduler, poller } = await pinnedAt(band(150));
+  /**
+   * The ladder is still what carries a poll across a band bigger than any one budget: 150 records
+   * that are ALL new sit past the cursor, so the 25-record budget cannot pass them and the scheduler
+   * doubles to 50 and 100 to get as far as it can.
+   */
+  it('climbs the ladder to the 100-record ceiling when the band is bigger than the budget', async () => {
+    const { store, definition, scheduler, poller } = await pinnedAt(band(150), { timestamp: '2026-09-10T15:10:00.000Z', tieBreaker: 'before-the-band' });
+
+    await scheduler.check(definition);
+
+    expect(poller.poll.mock.calls.map((call) => (call[3] as { maxRecords?: number }).maxRecords))
+      .toEqual([undefined, 50, 100]);
+    expect(store.state(definition.id)?.cursor).toEqual(band(150)[99]);
+    expect(store.logs({ automationId: definition.id })[0]?.reason)
+      .toContain('holds 100 or more records');
+  });
+
+  /**
+   * The marker retires when the cursor moves, which is the whole of #29's fix: a saturated band no
+   * longer pins the cursor forever, so every interval pays the ladder and the backlog drains instead
+   * of the automation freezing at its first saturated record.
+   */
+  it('pays the ladder again next interval instead of freezing on a saturated band', async () => {
+    const { store, definition, scheduler, poller } = await pinnedAt(band(150), { timestamp: '2026-09-10T15:10:00.000Z', tieBreaker: 'before-the-band' });
 
     await scheduler.check(definition);
     expect(poller.poll.mock.calls.map((call) => (call[3] as { maxRecords?: number }).maxRecords))
       .toEqual([undefined, 50, 100]);
-    const pinnedCursor = store.state(definition.id)?.pinnedCursor;
-    expect(pinnedCursor).toEqual(band(150).at(-1));
+    // 100 records read, so the backlog is named rather than dropped silently.
+    expect(store.state(definition.id)?.stalledAt).toBeDefined();
     // The marker has to survive the state file's own schema, not just the in-memory copy.
-    expect(AutomationStore.open(store.dataDir).state(definition.id)?.pinnedCursor).toEqual(pinnedCursor);
+    expect(AutomationStore.open(store.dataDir).state(definition.id)?.stalledAt).toBeDefined();
 
     poller.poll.mockClear();
     await scheduler.check(definition);
-    // Still pinned at the search API's own ceiling: one poll, no ladder.
-    expect(poller.poll).toHaveBeenCalledTimes(1);
-    expect(store.state(definition.id)?.pinnedCursor).toEqual(pinnedCursor);
-    expect(store.logs({ automationId: definition.id })[0]?.reason)
-      .toContain('holds 100 or more records, so the cursor cannot advance past it');
+    // The cursor moved off the band's head, so the next poll climbs again and the backlog shrinks:
+    // 50 records now sit past the cursor and the 25-record budget cannot pass them.
+    expect(poller.poll.mock.calls.map((call) => (call[3] as { maxRecords?: number }).maxRecords))
+      .toEqual([undefined, 50]);
+    expect(store.state(definition.id)?.cursor).toEqual(band(150)[149]);
   });
 
-  it('clears the marker and climbs again once the cursor finally moves', async () => {
-    const { store, definition, scheduler, poller } = await pinnedAt(band(150));
+  it('clears the stall marker once the cursor finally moves past the band', async () => {
+    const { store, definition, scheduler, poller } = await pinnedAt(band(150), { timestamp: '2026-09-10T15:10:00.000Z', tieBreaker: 'before-the-band' });
     await scheduler.check(definition);
-    expect(store.state(definition.id)?.pinnedCursor).toBeDefined();
+    expect(store.state(definition.id)?.stalledAt).toBeDefined();
 
     const freed = { timestamp: '2026-09-11T09:31:09.000Z', tieBreaker: 'freed' };
     poller.poll.mockResolvedValue({ candidates: [], truncated: false, pages: 1, cursor: freed });
@@ -457,21 +496,23 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
 
     expect(store.state(definition.id)?.cursor).toEqual(freed);
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
   });
 
-  it('climbs again after the operator narrows the filter the pinned log told them to narrow', async () => {
-    const { store, definition, scheduler } = await pinnedAt(band(150));
+  it('climbs again after the operator narrows the filter the stalled log told them to narrow', async () => {
+    const { store, definition, scheduler } = await pinnedAt(band(150), { timestamp: '2026-09-10T15:10:00.000Z', tieBreaker: 'before-the-band' });
     await scheduler.check(definition);
-    expect(store.state(definition.id)?.pinnedCursor).toEqual(band(150).at(-1));
+    expect(store.state(definition.id)?.stalledAt).toBeDefined();
 
-    // The remediation the `no-match` row prescribes: narrow the filter so the band stops saturating.
-    // 40 records still overrun the 25-record budget, so escaping it needs the ladder — which the
-    // marker would skip if an edit did not clear it.
+    // The remediation the stalled row prescribes: narrow the filter so the band stops saturating.
+    // Narrowing bumps the revision, which clears the stall marker along with the cursor it described.
     const narrowed = store.update(definition.id, definition.revision, {
       ...definition,
       filters: { ...definition.filters, allLabels: ['grooming'] },
     }) as GithubAutomationDefinition;
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    // The edit clears the marker that described the OLD definition, and the stall with it (#29).
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
 
     const beyond = { timestamp: '2026-09-11T09:31:09.000Z', tieBreaker: 'beyond' };
     const poller = fakePoller([...band(40), beyond]);
@@ -486,9 +527,10 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
     await narrowedScheduler.check(narrowed);
 
     expect(poller.poll.mock.calls.map((call) => (call[3] as { maxRecords?: number }).maxRecords))
-      .toEqual([undefined, 50]);
+      .toEqual([undefined]);
     expect(store.state(definition.id)?.cursor).toEqual(beyond);
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
   });
 
   it('leaves an ordinary no-new-events poll alone — one call, no marker', async () => {
@@ -509,8 +551,9 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
     await scheduler.check(definition);
 
     expect(poll).toHaveBeenCalledTimes(1);
-    expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, { since: '2026-07-26T00:58:00.000Z' });
+    expect(poll).toHaveBeenCalledWith('acme', 'demo', definition, { since: '2026-07-26T00:58:00.000Z', through: { timestamp: '2026-07-26T01:00:00.000Z', tieBreaker: 'current' }, maxPages: MAX_SATURATED_SEARCH_PAGES });
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
     expect(store.state(definition.id)?.cursor).toEqual({ timestamp: '2026-07-26T01:00:00.000Z', tieBreaker: 'current' });
     expect(store.logs({ automationId: definition.id })[0]?.reason).toBe('Scheduled check completed.');
   });
@@ -529,6 +572,141 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
 
     expect(poller.poll).toHaveBeenCalledTimes(1);
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+  });
+});
+
+/**
+ * #29: the reporter's burst is 74 `ready-for-agent` label events plus the matching issue-opened
+ * events inside three minutes — over 100 records in one 120-second overlap band, on a filter that
+ * is ALREADY narrow, so #982's "narrow the filter" advice cannot save it. At the search API's own
+ * ceiling the widening ladder has nowhere left to climb, and refusing to move froze the cursor for
+ * 8+ hours: issues labelled afterwards were never seen.
+ */
+describe('ProjectAutomationScheduler — a burst over the record ceiling (#29)', () => {
+  /** The observed shape: a real `GithubPoller` over `gh api` responses, so this exercises the
+   *  poller's own paging and cursor derivation, not a stub of it. */
+  function burstRun(events: Array<{ timestamp: string; tieBreaker: string; number: number }>) {
+    return vi.fn(async (_executable: string, args: readonly string[]) => {
+      const query = args.find((arg) => arg.startsWith('q=')) ?? '';
+      const perPage = Number(args.find((arg) => arg.startsWith('per_page='))?.slice('per_page='.length));
+      const page = Number(args.find((arg) => arg.startsWith('page='))?.slice('page='.length) ?? '1');
+      const since = query.match(/(?:created|updated):>=(\S+)/)?.[1];
+      const inWindow = events.filter((event) => !since || event.timestamp >= since);
+      return JSON.stringify({ items: inWindow.slice((page - 1) * perPage, page * perPage).map((event) => issue(event.number, event.timestamp)) });
+    });
+  }
+
+  const issue = (number: number, createdAt: string) => ({
+    id: number, node_id: `I_${number}`, number, title: `Issue ${number}`,
+    html_url: `https://github.com/acme/demo/issues/${number}`, created_at: createdAt, updated_at: createdAt,
+    user: { login: 'alice' }, assignees: [], labels: [{ name: 'ready-for-agent' }],
+    repository_url: 'https://api.github.com/repos/acme/demo',
+  });
+
+  /** 150 issue events inside one 120-second band — the reporter's 22:46–22:49Z burst. */
+  const burst = (count: number, startMs = Date.parse('2026-12-08T22:46:00.000Z')) =>
+    Array.from({ length: count }, (_, index) => ({
+      number: index + 1,
+      tieBreaker: `I_${index + 1}`,
+      timestamp: new Date(startMs + index * 500).toISOString(),
+    }));
+
+  it('passes the burst, launches the fresh event after it once, and never relaunches the burst', async () => {
+    const { store, definition } = await setup();
+    const events = burst(150);
+    const fresh = { number: 900, tieBreaker: 'I_900', timestamp: '2026-12-08T23:30:00.000Z' };
+    // Parked at the burst's last record, as the reporter's cursor was at 22:48:35Z.
+    store.setState(definition.id, (current) => ({ ...current, cursor: { timestamp: events.at(-1)!.timestamp, tieBreaker: events.at(-1)!.tieBreaker } }));
+    const run = burstRun([...events, fresh]);
+    const launched: string[] = [];
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: new GithubPoller({ run }) },
+      launch: async (_definition, candidate) => {
+        launched.push(candidate.eventId);
+        return { runId: `run-${launched.length}` };
+      },
+    });
+
+    await scheduler.check(definition);
+
+    // RED without the fix: the cursor stays at the burst's last record and the fresh event is never seen.
+    expect(store.state(definition.id)?.cursor).toEqual({ timestamp: fresh.timestamp, tieBreaker: fresh.tieBreaker });
+    expect(launched).toEqual([`acme/demo:I_900:issue.opened:${fresh.timestamp}`]);
+
+    // The burst is already past the cursor, so the next poll must not relaunch any of it.
+    launched.length = 0;
+    await scheduler.check(definition);
+    expect(launched).toEqual([]);
+  });
+
+  it('advances monotonically across consecutive polls when the burst is bigger than the page budget', async () => {
+    const { store, definition } = await setup();
+    const events = burst(400);
+    const fresh = { number: 900, tieBreaker: 'I_900', timestamp: '2026-12-09T01:00:00.000Z' };
+    store.setState(definition.id, (current) => ({ ...current, cursor: { timestamp: events[0]!.timestamp, tieBreaker: events[0]!.tieBreaker } }));
+    const run = burstRun([...events, fresh]);
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: new GithubPoller({ run }) },
+      launch: async () => ({ runId: 'unused' }),
+    });
+
+    const seen: string[] = [];
+    for (let poll = 0; poll < 8; poll += 1) {
+      await scheduler.check(definition);
+      const cursor = store.state(definition.id)?.cursor;
+      expect(cursor).toBeDefined();
+      seen.push(cursor!.timestamp);
+    }
+
+    // Strictly non-decreasing, and no poll leaves the cursor where the previous one left it until the
+    // burst is behind it: the freeze this ticket reports was a cursor that stopped moving entirely.
+    const order = [...seen].sort();
+    expect(seen).toEqual(order);
+    expect(new Set(seen).size).toBeGreaterThan(1);
+    // Bounded page budget, not an infinite drain: 400 records cannot pass in one interval.
+    expect(seen.some((timestamp, poll) => poll > 0 && timestamp !== seen[poll - 1])).toBe(true);
+    // It does get there — the fresh event is eventually seen rather than missed forever.
+    expect(seen.at(-1)).toBe(fresh.timestamp);
+  });
+
+  /**
+   * The genuinely-impossible case: more than the search API's own ceiling of records sit AFTER the
+   * cursor, inside one overlap band. Paging cannot help — every page is full — so the cursor moves as
+   * far as the budget allows and the rest is named rather than dropped silently (#29).
+   */
+  it('names the automation and the stuck timestamp when progress is genuinely impossible', async () => {
+    const { store, definition } = await setup();
+    // 150 records after the cursor: the ceiling carries 100, so 50 must stay unread.
+    const events = burst(150);
+    store.setState(definition.id, (current) => ({ ...current, cursor: { timestamp: events[0]!.timestamp, tieBreaker: events[0]!.tieBreaker } }));
+    const scheduler = new ProjectAutomationScheduler({
+      projectId: 'p',
+      timeZone: 'UTC',
+      store,
+      github: { owner: 'acme', repo: 'demo', poller: new GithubPoller({ run: burstRun(events) }) },
+      launch: async () => ({ runId: 'unused' }),
+    });
+
+    await scheduler.check(definition);
+
+    // The cursor advanced as far as the ceiling allows — 100 records past where it started — and
+    // never stayed put.
+    expect(store.state(definition.id)?.cursor).toEqual({ timestamp: events[100]!.timestamp, tieBreaker: events[100]!.tieBreaker });
+    expect(store.state(definition.id)?.stalledAt).toBeDefined();
+    const stalled = store.logs({ automationId: definition.id, result: 'error' });
+    expect(stalled[0]).toMatchObject({
+      result: 'error',
+      reason: expect.stringContaining(`Automation ${definition.id} is stuck at`),
+    });
+    // The automation's name, the instant it is stuck at, and how many records remain unread.
+    expect(stalled[0]?.reason).toContain(store.state(definition.id)?.cursor?.timestamp ?? '');
+    expect(stalled[0]?.reason).toContain('49 records');
   });
 });
 

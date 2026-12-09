@@ -14,6 +14,8 @@ const TIMELINE_MAX_PAGES = 5;
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 /** `/search/issues` serves at most 1000 rows, ten pages of `HARD_CANDIDATE_CAP`. */
 const CLOSED_SEARCH_MAX_PAGES = 10;
+/** How many search pages one poll may read past its first when the result is saturated (#29). */
+export const MAX_SATURATED_SEARCH_PAGES = 5;
 
 const githubItemSchema = z.object({
   id: z.number().int().positive().optional(),
@@ -85,6 +87,9 @@ export interface GithubPollResult {
   truncated: boolean;
   pages: number;
   cursor?: { timestamp: string; tieBreaker: string };
+  /** Observations this poll evaluated but its record budget could not carry into `cursor` (#29).
+   *  Only ever set when `truncated`; absent means nothing was left behind. */
+  remaining?: number;
 }
 
 export interface GithubPollerOptions {
@@ -96,11 +101,23 @@ export interface GithubPollerOptions {
 export interface GithubPollOptions {
   since?: string;
   /**
+   * The durable cursor, so a poll can drop the observations at or behind it instead of spending its
+   * record budget on the overlap it has already seen. Without it a saturated band re-reads its own
+   * 120-second overlap and the fresh event past the burst is never reached (#29).
+   */
+  through?: { timestamp: string; tieBreaker?: string };
+  /**
    * Widen this ONE poll's record budget past the definition's own `filters.maxRecords`, clamped
    * to the search API's 100-record ceiling. The scheduler raises it to climb out of a saturated
    * overlap band (#982); the stored definition is never touched.
    */
   maxRecords?: number;
+  /**
+   * How many search pages to read when one page still fills the budget. A saturated band holds
+   * more records than one page can carry (#29): without this the poll has nothing left to climb
+   * with, since `maxRecords` is already clamped to the search API's own ceiling.
+   */
+  maxPages?: number;
 }
 
 /** The widest budget one poll may be given — the `/search/issues` page ceiling. */
@@ -184,6 +201,7 @@ export class GithubPoller {
       candidate?: GithubCandidate;
     }> = [];
     let truncated = false;
+    let pages = 0;
     for (const source of sources) {
       const query = buildSearchQuery(
         owner,
@@ -196,11 +214,12 @@ export class GithubPoller {
         source.reviews,
       );
       const closedSource = source.activity === 'closed';
+      const searchPageSize = closedSource ? HARD_CANDIDATE_CAP : maxRecords;
       const search = async (page: number) => {
         const args = [
           'api', '--method', 'GET', '/search/issues',
           '-f', `q=${query}`,
-          '-f', `per_page=${closedSource ? HARD_CANDIDATE_CAP : maxRecords}`,
+          '-f', `per_page=${searchPageSize}`,
           // Search cannot sort by close time; `updated` is the nearest order (closed_at <= updated_at).
           '-f', `sort=${closedSource ? 'updated' : source.activity}`,
           '-f', 'order=asc',
@@ -209,6 +228,7 @@ export class GithubPoller {
         return searchResponseSchema.parse(JSON.parse(await this.run('gh', args))).items;
       };
       let items = await search(1);
+      pages += 1;
       if (closedSource) {
         // Ordered by `updated`, a full page is not the earliest closes: a PR closed first but touched
         // since sits further on, and a cursor taken from this page would pass it for good. Read the
@@ -216,11 +236,31 @@ export class GithubPoller {
         for (let page = 2, last = items; last.length >= HARD_CANDIDATE_CAP && page <= CLOSED_SEARCH_MAX_PAGES; page += 1) {
           last = await search(page);
           items = [...items, ...last];
+          pages += 1;
+        }
+      } else if (items.length >= searchPageSize) {
+        // One page holding the whole budget means the overlap band is saturated. `maxRecords` is
+        // already clamped to the search API's own ceiling, so widening the record budget has nowhere
+        // left to go — the cursor would stop at this page's last record forever (#29). Page forward
+        // instead, inside a bounded page budget: `order=asc` keeps the run contiguous, and durable
+        // receipts make the overlap re-read safe.
+        const maxPages = Math.max(1, Math.min(options.maxPages ?? 1, MAX_SATURATED_SEARCH_PAGES));
+        for (let page = 2; page <= maxPages; page += 1) {
+          const next = await search(page);
+          pages += 1;
+          items = [...items, ...next];
+          if (next.length < searchPageSize) break;
         }
       }
       const sourceObservations: typeof observations = [];
-      truncated ||= items.length >= maxRecords;
-      for (const item of closedSource ? items : items.slice(0, HARD_CANDIDATE_CAP)) {
+      // How much this source may spend, in records. A saturated band yields more rows than one page,
+      // so the bound grows with what the pages returned — otherwise the budget is spent on the first
+      // `maxRecords` of them and every extra page moves nothing (#29).
+      const readPages = closedSource ? 1 : Math.max(1, Math.ceil(items.length / searchPageSize));
+      const sourceBudget = closedSource
+        ? Math.max(maxRecords, items.length)
+        : maxRecords * readPages;
+      for (const item of closedSource ? items : items.slice(0, sourceBudget)) {
         const itemRepoUrl = item.repository_url.toLowerCase();
         if (this.host ? !itemRepoUrl.endsWith(expectedRepoPath) : itemRepoUrl !== expectedRepoUrl) continue;
         if (source.opened && item.pull_request && definition.events.includes('pull_request.opened')) {
@@ -266,11 +306,11 @@ export class GithubPoller {
                 ? event
                 : undefined,
             });
-            if (sourceObservations.length >= maxRecords) break;
+            if (sourceObservations.length >= sourceBudget) break;
           }
           const lastEventAt = events.at(-1)?.timestamp;
           if (
-            sourceObservations.length < maxRecords
+            sourceObservations.length < sourceBudget
             && item.updated_at
             && atOrAfter(item.updated_at, options.since)
             && (!lastEventAt || item.updated_at > lastEventAt)
@@ -302,11 +342,11 @@ export class GithubPoller {
                 ? event
                 : undefined,
             });
-            if (sourceObservations.length >= maxRecords) break;
+            if (sourceObservations.length >= sourceBudget) break;
           }
           const lastEventAt = events.at(-1)?.timestamp;
           if (
-            sourceObservations.length < maxRecords
+            sourceObservations.length < sourceBudget
             && item.updated_at
             && atOrAfter(item.updated_at, options.since)
             && (!lastEventAt || item.updated_at > lastEventAt)
@@ -317,20 +357,41 @@ export class GithubPoller {
             });
           }
         }
-        if (!closedSource && sourceObservations.length >= maxRecords) break;
+        if (!closedSource && sourceObservations.length >= sourceBudget) break;
       }
       sourceObservations.sort(compareObservation);
-      truncated ||= sourceObservations.length >= maxRecords;
-      observations.push(...sourceObservations.slice(0, maxRecords));
+      // Truncated means the budget was the binding constraint, not that a page came back full: a
+      // full page of rows this source cannot read still leaves the cursor free to move (#29).
+      truncated ||= sourceObservations.length >= sourceBudget;
+      observations.push(...sourceObservations.slice(0, sourceBudget));
     }
     observations.sort(compareObservation);
-    const evaluated = observations.slice(0, maxRecords);
+    /**
+     * Drop everything at or behind the durable cursor. `since` is the cursor minus the 120-second
+     * overlap, so a band that saturates re-reads its own overlap and spends the whole record budget
+     * on records this poll has already seen — the fresh event past the burst is never reached, which
+     * is what froze the reporter's cursor (#29). Deduplicating here rather than at launch is what
+     * lets the budget carry records that are actually new.
+     */
+    const unread = options.through
+      ? observations.filter((observation) => compareObservation(observation, {
+        timestamp: options.through!.timestamp,
+        tieBreaker: options.through!.tieBreaker ?? '',
+      }) > 0)
+      : observations;
+    const budget = options.maxRecords === undefined
+      ? maxRecords
+      : Math.min(options.maxRecords, POLL_RECORD_CEILING);
+    const evaluated = unread.slice(0, budget);
     const cursor = evaluated.at(-1);
+    const saturated = truncated || unread.length > budget;
     return {
       candidates: onePerPullRequest(evaluated.flatMap((observation) => observation.candidate ? [observation.candidate] : [])),
-      truncated: truncated || observations.length > maxRecords,
-      pages: sources.length,
+      truncated: saturated,
+      pages,
       cursor: cursor ? { timestamp: cursor.timestamp, tieBreaker: cursor.tieBreaker } : undefined,
+      // What the budget left behind, which is not the same as how many rows came back (#29).
+      remaining: saturated ? Math.max(0, unread.length - budget) : undefined,
     };
   }
 

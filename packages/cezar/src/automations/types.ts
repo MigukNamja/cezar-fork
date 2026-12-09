@@ -241,6 +241,11 @@ export const automationRuntimeStateSchema = z
      * the API's own ceiling costs one climb, not one per interval; the cursor moving clears it.
      */
     pinnedCursor: automationCursorSchema.optional(),
+    /**
+     * When a poll last found the cursor unable to move at all (#29). A doctor check reads this to
+     * see a stalled automation without reading the log; a poll that moves the cursor clears it.
+     */
+    stalledAt: z.string().datetime().optional(),
     nextCheckAt: z.string().datetime().optional(),
     lastSuccessAt: z.string().datetime().optional(),
     /** schedule kind (spec 2026-09-14): the next occurrence's instant and the last fired one's. */

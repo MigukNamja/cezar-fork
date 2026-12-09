@@ -428,6 +428,8 @@ export function rebaselineIdleAutomations(
       frozenHighWatermark: undefined,
       backlogAfter: undefined,
       pinnedCursor: undefined,
+      // A re-baseline drops the backlog, so the "still behind a saturated band" marker goes with it.
+      stalledAt: undefined,
       nextCheckAt: new Date(now + (definition.intervalSeconds ?? 300) * 1_000).toISOString(),
       backoffUntil: undefined,
       consecutiveFailures: 0,
