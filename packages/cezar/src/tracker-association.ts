@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { renameWithRetry } from './fs-rename.ts';
+import { withDirectoryLock } from './runtime/directory-lock.ts';
 import {
   trackerAssociationSchema,
   trackerSourceSchema,
@@ -33,41 +34,11 @@ async function serializeMutation<T>(dataDir: string, mutation: () => Promise<T>)
 }
 
 /** Filesystem lease shared by independent cockpits, including read/merge and clear. */
-async function lockedMutation<T>(dataDir: string, mutation: () => Promise<T>): Promise<T> {
-  await fs.mkdir(dataDir, { recursive: true });
-  const lock = join(dataDir, 'tracker-association.lock');
-  const owner = join(lock, String(process.pid));
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.mkdir(lock, { mode: 0o700 });
-      try { await fs.writeFile(owner, '', { flag: 'wx', mode: 0o600 }); }
-      catch (error) { await fs.rmdir(lock).catch(() => undefined); throw error; }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 100) throw error;
-      const stat = await fs.lstat(lock).catch(() => null);
-      if (!stat) continue;
-      const owners = await fs.readdir(lock).catch(() => []);
-      if (owners.length === 1 && /^[1-9][0-9]*$/.test(owners[0]!)) {
-        try { process.kill(Number(owners[0]), 0); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-            // Unlink elects one reaper; contenders cannot remove a replacement lease.
-            try { await fs.unlink(join(lock, owners[0]!)); await fs.rmdir(lock); } catch {}
-          }
-        }
-      } else if (owners.length === 0 && Date.now() - stat.mtimeMs > 60_000) {
-        await fs.rmdir(lock).catch(() => undefined);
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-  }
-  try { return await mutation(); }
-  finally {
-    // A cleanup failure must not turn a committed replacement into a reported failure.
-    await fs.unlink(owner).catch(() => undefined);
-    await fs.rmdir(lock).catch(() => undefined);
-  }
+function lockedMutation<T>(dataDir: string, mutation: () => Promise<T>): Promise<T> {
+  return fs.mkdir(dataDir, { recursive: true })
+    .then(() => withDirectoryLock(join(dataDir, 'tracker-association.lock'), mutation, {
+      onReclaim: (message) => console.warn(`[cezar] ${message}`),
+    }));
 }
 
 /** Missing, unreadable, malformed, or schema-invalid state is simply unassociated. */

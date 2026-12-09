@@ -93,6 +93,38 @@ describe('tracker association persistence', () => {
     expect(await readTrackerAssociation(dataDir)).toEqual(jira);
   });
 
+  it('takes over the lease of a container that restarted into the same pid (#28)', async () => {
+    expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
+    const lock = join(dataDir, 'tracker-association.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, String(process.pid)), JSON.stringify({ start: 'not-when-this-process-started' }));
+    utimesSync(lock, new Date(0), new Date(0));
+    expect(await writeTrackerAssociation(dataDir, linear)).toBe(true);
+    expect(await readTrackerAssociation(dataDir)).toEqual(linear);
+  });
+
+  it('takes over a lease whose pid is a live process that is not its owner', async () => {
+    expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
+    const lock = join(dataDir, 'tracker-association.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, String(process.ppid)), JSON.stringify({ start: 'not-this-processs-start' }));
+    utimesSync(lock, new Date(0), new Date(0));
+    expect(await writeTrackerAssociation(dataDir, linear)).toBe(true);
+    expect(await readTrackerAssociation(dataDir)).toEqual(linear);
+  });
+
+  it('reports a lease it took over instead of failing silently', async () => {
+    expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
+    const lock = join(dataDir, 'tracker-association.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, String(process.pid)), JSON.stringify({ start: 'not-when-this-process-started' }));
+    utimesSync(lock, new Date(0), new Date(0));
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let written = false;
+    try { written = await writeTrackerAssociation(dataDir, linear); } finally { const lines = warned.mock.calls.map(call => call.join(' ')); warned.mockRestore(); expect(lines.join(' ')).toContain('tracker-association.lock'); }
+    expect(written).toBe(true);
+  });
+
   it('reports inaccessible storage as a failed mutation without throwing', async () => {
     expect(await writeTrackerAssociation(dataDir, jira)).toBe(true);
     const mkdir = vi.spyOn(fs, 'mkdir').mockRejectedValue(Object.assign(new Error('read-only'), { code: 'EROFS' }));

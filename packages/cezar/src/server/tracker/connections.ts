@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { renameWithRetry } from '../../fs-rename.ts';
+import { withDirectoryLock } from '../../runtime/directory-lock.ts';
 import type { TrackerCredentials } from '@open-mercato/cezar-contract';
 import { cezarHomeDir, assertCezarHomeWriteIsSandboxed } from '../../paths.ts';
 import { connectionRecordSchema, decodeConnectionEnv, type StoredTrackerConnection } from './connection-env.ts';
@@ -69,31 +70,11 @@ export class TrackerConnections {
   }
   private async locked<T>(id: string, action: () => Promise<T>): Promise<T> {
     await this.prepare(this.directory);
-    const lock = join(this.directory, id + '.lock');
-    // Atomic mkdir serializes cockpit/CLI mutations. Never steal from a live owner.
-    for (let attempt = 0; ; attempt++) {
-      try { await fs.mkdir(lock, { mode: 0o700 }); await fs.writeFile(join(lock, String(process.pid)), '', { flag: 'wx', mode: 0o600 }); break; }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 100) throw error;
-        const age = await fs.lstat(lock).catch(() => null);
-        if (!age) continue;
-        const owners = await fs.readdir(lock).catch(() => []);
-        if (owners.length === 1 && /^[1-9][0-9]*$/.test(owners[0]!)) {
-          try { process.kill(Number(owners[0]), 0); }
-          catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-              // Exclusive unlink elects one reaper. Other contenders may not remove a
-              // replacement owner's directory.
-              try { await fs.unlink(join(lock, owners[0]!)); await fs.rmdir(lock); } catch {}
-            }
-          }
-        } else if (owners.length === 0 && Date.now() - age.mtimeMs > 60_000) {
-          await fs.rmdir(lock).catch(() => {});
-        }
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-    }
-    try { return await action(); } finally { await fs.unlink(join(lock, String(process.pid))); await fs.rmdir(lock); }
+    // Atomic mkdir serializes cockpit/CLI mutations. A live owner is never stolen from; one that is
+    // gone, or a recycled pid, is reclaimed on its recorded identity (#28).
+    return withDirectoryLock(join(this.directory, id + '.lock'), action, {
+      onReclaim: (message) => console.warn(`[cezar] ${message}`),
+    });
   }
   private validateOwner(id: string, record: StoredTrackerConnection): StoredTrackerConnection {
     if (!isAbsolute(record.projectRoot) || this.id(record.projectRoot) !== id) throw new Error('Invalid credential owner');
