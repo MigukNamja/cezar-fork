@@ -511,6 +511,8 @@ describe('ProjectAutomationScheduler — a saturated overlap band (#982)', () =>
       filters: { ...definition.filters, allLabels: ['grooming'] },
     }) as GithubAutomationDefinition;
     expect(store.state(definition.id)?.pinnedCursor).toBeUndefined();
+    // The edit clears the marker that described the OLD definition, and the stall with it (#29).
+    expect(store.state(definition.id)?.stalledAt).toBeUndefined();
 
     const beyond = { timestamp: '2026-09-11T09:31:09.000Z', tieBreaker: 'beyond' };
     const poller = fakePoller([...band(40), beyond]);

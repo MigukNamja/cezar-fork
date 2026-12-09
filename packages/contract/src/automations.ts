@@ -528,7 +528,9 @@ export const dashboardAutomationsQuerySchema = z.object({ projectId: z.string().
 export const dashboardAutomationSchema = automationListEntrySchema.pick({
   id: true, name: true, kind: true, enabled: true, nextRunAt: true,
 }).extend({
-  state: automationRuntimeStateSchema.pick({ backoffUntil: true, consecutiveFailures: true }).optional(),
+  // `stalledAt` joins the projection because a saturated overlap band is otherwise only visible in
+  // the log (#29).
+  state: automationRuntimeStateSchema.pick({ backoffUntil: true, consecutiveFailures: true, stalledAt: true }).optional(),
 });
 export type DashboardAutomation = z.infer<typeof dashboardAutomationSchema>;
 export const dashboardAutomationsSchema = z.object({

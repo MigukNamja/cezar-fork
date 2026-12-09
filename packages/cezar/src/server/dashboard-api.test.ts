@@ -66,6 +66,7 @@ describe('dashboard workspace routes', () => {
     ] });
     const state = JSON.stringify({ version: 1, states: { poll: {
       nextCheckAt: '2026-09-25T10:00:00Z', backoffUntil: '2026-09-25T11:00:00Z', consecutiveFailures: 2,
+      stalledAt: '2026-09-25T09:30:00Z',
     }, schedule: { nextRunAt: '2026-09-25T12:00:00Z', nextCheckAt: '2026-09-25T13:00:00Z' },
       paused: { nextCheckAt: '2026-09-25T14:00:00Z' },
     } });
@@ -79,7 +80,9 @@ describe('dashboard workspace routes', () => {
     expect(parsed.automations.find((a) => a.id === 'schedule')?.nextRunAt).toBe('2026-09-25T12:00:00Z');
     expect(parsed.automations.find((a) => a.id === 'paused')).not.toHaveProperty('nextRunAt');
     expect(parsed.automations[0]).toMatchObject({ id: 'poll', nextRunAt: '2026-09-25T10:00:00Z',
-      state: { backoffUntil: '2026-09-25T11:00:00Z', consecutiveFailures: 2 } });
+      state: { backoffUntil: '2026-09-25T11:00:00Z', consecutiveFailures: 2, stalledAt: '2026-09-25T09:30:00Z' } });
+    // An automation that is not stalled carries no `stalledAt` rather than a null.
+    expect(parsed.automations.find((a) => a.id === 'schedule')?.state).not.toHaveProperty('stalledAt');
     expect(JSON.stringify(data)).not.toContain('private prompt');
     expect(readFileSync(path, 'utf8')).toBe(definitions);
     expect(readFileSync(statePath, 'utf8')).toBe(state);

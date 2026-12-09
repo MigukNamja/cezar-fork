@@ -48,6 +48,9 @@ export async function readDashboardAutomations(root: string): Promise<DashboardA
             ...(state.backoffUntil ? { backoffUntil: state.backoffUntil } : {}),
             ...(state.consecutiveFailures !== undefined
               ? { consecutiveFailures: state.consecutiveFailures } : {}),
+            // A poll that could not clear a saturated overlap band (#29), so an operator sees the
+            // backlog instead of an automation that quietly stopped moving.
+            ...(state.stalledAt ? { stalledAt: state.stalledAt } : {}),
           },
         } : {}),
       };

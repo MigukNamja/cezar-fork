@@ -909,6 +909,32 @@ config exception names it.
   definition schema already capped `maxRecords` at 100 — and its `no-match` row names the pinned
   band instead of saying `Scheduled check completed.` No configuration key is added.
 
+- **Additive for issue #29**: runtime state gains optional `stalledAt` (an RFC-3339 timestamp),
+  written when a poll met a 120-second overlap band saturated at the search API's own 100-record
+  ceiling. Absent already means "not stalled", so every `automation-state.json` written before this
+  parses and reads exactly as it did, and a consumer that ignores the key sees the old shape. It is
+  DELETED, not falsied, on any poll that clears the band, so a recovered automation's state is
+  byte-identical to one that never stalled; like `pinnedCursor` it is cleared by
+  `rebaselineIdleAutomations` and by every definition edit. An older cezar reading a newer file drops
+  the key and loses only the alert, not the cursor.
+
+  The dashboard `GET /automations` projection gains `state.stalledAt` alongside `backoffUntil` and
+  `consecutiveFailures` — the same selective exposure, so an automation with no backlog returns the
+  field absent rather than null. A stalled automation now also writes an **error-level** log row
+  naming the automation, the instant it is stuck at and how many records remain unread; the cycle's
+  own `no-match` row still describes the poll, so a log consumer sees one extra row per stalled
+  interval. Preview mode writes no state and so never alerts.
+
+  Also in the same ticket, and the reason for both keys above: a saturated band no longer freezes the
+  cursor. `GithubPoller.poll()` accepts a `through` cursor and drops observations at or behind it, so
+  the 120-second overlap is no longer re-read at the expense of the records after it, and it pages
+  forward within a bounded budget instead of discarding the pages it already fetched. `truncated` now
+  means "the record budget was the binding constraint", which is what the widening ladder tests; the
+  #982 `pinnedCursor` marker is written only when the cursor could not move at all. Consequences an
+  operator will see: a saturated band's cursor ADVANCES by up to 100 records per interval instead of
+  not at all, and an interval spends up to `MAX_SATURATED_SEARCH_PAGES` (5) search calls per source
+  rather than one. No configuration key is added and no durable receipt changes shape.
+
 ## Phones open on Manager — deliberate, 2026-11-01
 
 Spec `.ai/specs/2026-10-31-managers.md` § Phones. On a phone (coarse primary pointer, short screen side under 600), the first location of a page load being exactly `/` now opens `/manager` when `capabilities.managers` is true and first-run setup is finished. It used to restore the last project page, which moves one tap away, behind Tasks in the drawer.

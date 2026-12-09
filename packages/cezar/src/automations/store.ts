@@ -154,7 +154,10 @@ export class AutomationStore {
       // remediation the log prescribes would silently do nothing (#982).
       if (this.state(id)) {
         const timingChanged = JSON.stringify(schedulesOf(current)) !== JSON.stringify(schedulesOf(definition));
+        // `stalledAt` claims the cursor was behind a saturated band *under the previous definition*
+        // too, so an edit clears it for the same reason (#29).
         this.setState(id, (state) => ({ ...state, revision: definition.revision, pinnedCursor: undefined,
+          stalledAt: undefined,
           ...(timingChanged ? { nextRunAt: undefined } : {}),
         }));
       }
