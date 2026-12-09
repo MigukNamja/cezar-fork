@@ -9,8 +9,8 @@ import { TasksOverview } from './tasks-overview'
 
 /**
  * The calmer table (spec: attention-first cockpit (2026-11-11), Proposals 7 and 9): status colour
- * only where the state is open, row controls on hover or in selection mode, fold chevrons on
- * header hover, one Columns menu, Mem folded for new users.
+ * only where the state is open, row controls on hover or in selection mode, hide chevrons on
+ * header hover, one Columns menu, Mem shown for new users.
  */
 
 const NOW = Date.parse('2026-11-11T14:00:00.000Z')
@@ -194,22 +194,23 @@ describe('row controls — revealed on hover, focus, or in selection mode', () =
 })
 
 describe('column headers and the Columns menu', () => {
-  it('keeps the fold chevrons for header hover/focus, with the same accessible names', () => {
+  it('keeps the hide chevrons for header hover/focus, with the same accessible names', () => {
     renderOverview({ runs: [run({ id: 'a' })], expandedColumns: { branch: false } })
-    const fold = screen.getByRole('button', { name: 'Fold Workflow column', pressed: true })
-    const chevron = fold.querySelector('svg.lucide-chevrons-left') as SVGElement
+    const hide = screen.getByRole('button', { name: 'Hide Workflow column', pressed: true })
+    const chevron = hide.querySelector('svg.lucide-chevrons-left') as SVGElement
     expect(chevron.getAttribute('class')).toContain('opacity-0')
     expect(chevron.getAttribute('class')).toContain('group-hover/th:opacity-70')
     expect(chevron.getAttribute('class')).toContain('group-focus-within/th:opacity-70')
-    expect(screen.getByRole('button', { name: 'Expand Branch column', pressed: false })).toBeTruthy()
+    // Hidden leaves no header at all — restore happens through the Columns menu.
+    expect(screen.queryByRole('button', { name: 'Branch column' })).toBeNull()
   })
 
-  it('keeps Mem open by default (as main had it, so no existing user loses it) and respects a stored fold', () => {
+  it('keeps Mem shown by default (as main had it, so no existing user loses it) and hides it on a stored fold', () => {
     renderOverview({ runs: [run({ id: 'a' })] })
-    expect(screen.getByRole('button', { name: 'Fold Mem column', pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Hide Mem column', pressed: true })).toBeTruthy()
     cleanup()
     renderOverview({ runs: [run({ id: 'a' })], expandedColumns: { memory: false } })
-    expect(screen.getByRole('button', { name: 'Expand Mem column', pressed: false })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Mem column' })).toBeNull()
   })
 
   it('one Columns menu lists every foldable column with its state, toggles through the same controller, and resets', async () => {
@@ -238,6 +239,6 @@ describe('column headers and the Columns menu', () => {
     const table = document.querySelector('[data-slot="tasks-table"] table') as HTMLElement
     expect(table.className).toContain('table-fixed')
     expect(document.querySelector('col[data-column-id="task"]')?.getAttribute('style')).toBeFalsy()
-    expect(document.querySelector('col[data-column-id="branch"]')?.getAttribute('style')).toContain('width')
+    expect(document.querySelector('col[data-column-id="workflow"]')?.getAttribute('style')).toContain('width')
   })
 })

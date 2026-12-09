@@ -113,10 +113,10 @@ describe('TasksOverview — Plan limit column', () => {
   const cell = (id: string) =>
     document.querySelector(`[data-slot="task-table-row"][data-run-id="${id}"] td[data-column-id="planLimit"]`)
 
-  it('is folded by default', () => {
+  it('is hidden by default — no header, no cell', () => {
     renderTable({ planUsage: [planEntry('a', '2026-11-19T15:00:00.000Z')] })
-    expect(document.querySelector('th[data-column-id="planLimit"]')?.getAttribute('data-folded')).toBe('true')
-    expect(cell('a')?.textContent).toBe('')
+    expect(document.querySelector('th[data-column-id="planLimit"]')).toBeNull()
+    expect(cell('a')).toBeNull()
   })
 
   it('fills each row from one response when opened, with the header ⓘ', () => {
