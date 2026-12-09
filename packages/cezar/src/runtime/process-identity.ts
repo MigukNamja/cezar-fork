@@ -203,6 +203,51 @@ function linuxPidNamespace(): string {
   throw new Error(VERIFY_ERROR);
 }
 
+/**
+ * The same liveness question, answered without awaiting (#28): a cross-process lease is taken on a
+ * synchronous path and cannot block on a probe. Linux reads `/proc` itself; every other platform,
+ * and every unreadable path, reports `known: false` — an unverifiable owner, never a dead one.
+ */
+export interface StartProbe { known: boolean; start?: string }
+
+export function processStartSync(pid: number): StartProbe {
+  if (process.platform !== 'linux') return { known: false };
+  if (!Number.isInteger(pid) || pid <= 0 || pid > MAX_LINUX_PID) return { known: true };
+  try {
+    const start = linuxProcessStart(pid);
+    return start === undefined ? { known: true } : { known: true, start };
+  } catch {
+    // EACCES (hidepid), a vanished or unparsable entry: no proof either way.
+    return { known: false };
+  }
+}
+
+export interface SyncLeaseIdentity { pid: number; start: string; boot: string; host: string; pidNamespace?: string }
+
+let syncOwnCache: SyncLeaseIdentity | undefined;
+/**
+ * This process's identity for lease metadata, or `undefined` where no synchronous proof exists.
+ * Callers treat that as "I cannot vouch for anyone, including myself" (#28).
+ */
+export function ownLeaseIdentitySync(): SyncLeaseIdentity | undefined {
+  if (syncOwnCache) return syncOwnCache;
+  if (process.platform !== 'linux') return undefined;
+  try {
+    const start = processStartSync(process.pid).start;
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    if (!start || !boot) return undefined;
+    const link = readlinkSync('/proc/self/ns/pid');
+    const identity: SyncLeaseIdentity = {
+      pid: process.pid, start, boot, host: hostname(),
+      ...(/^pid:\[\d+\]$/.test(link) ? { pidNamespace: link } : {}),
+    };
+    syncOwnCache = identity;
+    return identity;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface OwnProcessIdentity { pid: number; start: string; boot: string; pidNamespace?: string }
 export interface ProcessIdentity extends OwnProcessIdentity { host: string }
 let ownCache: OwnProcessIdentity | undefined;
