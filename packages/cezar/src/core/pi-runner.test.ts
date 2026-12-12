@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -191,6 +191,35 @@ describe('pi RPC argv', () => {
     expect(buildPiArgs(spec, { CEZ_PI_SANDBOX_BASH: '1' })).toEqual(['--mode', 'rpc', '--tools', 'read,bash']);
     expect(buildPiArgs(spec, { CEZ_PI_SANDBOX_BASH: '0' })).toEqual(['--mode', 'rpc', '--tools', 'read']);
     expect(buildPiArgs(spec, {})).toEqual(['--mode', 'rpc', '--tools', 'read']);
+  });
+
+  it('passes a repo\u2019s own pi extensions with -e only when CEZ_PI_PROJECT_EXTENSIONS is on', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'cez-pi-ext-'));
+    try {
+      const dir = join(repo, '.pi', 'extensions');
+      mkdirSync(join(dir, 'gitleaks-gate'), { recursive: true });
+      for (const name of ['tail-floor.ts', 'ghhost-guard.ts', 'notes.md', '.hidden.ts']) writeFileSync(join(dir, name), '');
+      writeFileSync(join(dir, 'gitleaks-gate', 'classify.ts'), '');
+      const spec = { cwd: repo, userPrompt: 'task' };
+      expect(buildPiArgs(spec, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual([
+        '--mode', 'rpc',
+        '-e', join(dir, 'ghhost-guard.ts'),
+        '-e', join(dir, 'tail-floor.ts'),
+      ]);
+      expect(buildPiArgs(spec, {})).toEqual(['--mode', 'rpc']);
+      expect(buildPiArgs(spec, { CEZ_PI_PROJECT_EXTENSIONS: '0' })).toEqual(['--mode', 'rpc']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('adds nothing when the repo has no extensions directory', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'cez-pi-ext-'));
+    try {
+      expect(buildPiArgs({ cwd: repo, userPrompt: 'task' }, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual(['--mode', 'rpc']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 

@@ -985,3 +985,18 @@ transient failure, not an invalid binding.
 ## Pi turns with a failed or empty model call (#1330)
 
 A pi turn whose assistant message ends with `stopReason` error or aborted, whose reply has no text and no tool call, or whose auto-retry gave up, now emits a non-fatal `session.error` (v1: `error`) and settles with `stopReason: 'error'` (or `cancelled`) instead of a clean `end_turn`. Turns that answer are unchanged; no stored record changes shape.
+
+## Pi runner — a repo's own extensions load with `-e` (fork), 2026-12-12
+
+- **Additive, default off**: `CEZ_PI_PROJECT_EXTENSIONS=1` makes `buildPiArgs` pass every
+  top-level `.ts`/`.js` file of the run's `.pi/extensions/` to pi with one `-e` each, in a stable
+  (sorted) order. Unset, `0`, `false`, or a repo without that directory leaves argv unchanged.
+- **Why**: pi keeps a project's `.pi/extensions/` out until the project is trusted, and an RPC run
+  is spawned with no UI, so project trust returns false without asking and a repo's guards never
+  load in an unattended run. A CLI `-e` extension resolves as a temporary path and loads in an
+  untrusted project, so the run gets the repo's code without trusting the repo: no project
+  settings, installable packages, MCP servers or agents. A trusted project is unaffected — pi
+  dedupes a `-e` path it discovered itself.
+- **Not covered**: top-level files only. A repo that keeps its extensions behind
+  `.pi/extensions/package.json` or an `index` entry gets nothing from this flag, though pi's own
+  discovery would have found them.
