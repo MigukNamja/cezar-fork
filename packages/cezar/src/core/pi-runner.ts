@@ -1,7 +1,8 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 import { disclaimedCommand } from './disclaim-spawn.ts';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import type {
   AgentEvent,
   AgentRunResult,
@@ -18,7 +19,7 @@ import {
   createPiModelGate, formatPiModel, reportedPiModel, piModelsAgree,
   type PiModelGate,
 } from './pi-model-gate.js';
-import { buildChildEnv } from './agent-env.js';
+import { buildChildEnv, isTruthy } from './agent-env.js';
 import { readNdjson } from './ndjson.js';
 import { assistantFailure, createPiUiState, mapPiRpcMessage, piTurnStarted } from './pi-ui-mapper.js';
 import { V1TextCoalescer } from './v1-text-coalescer.js';
@@ -428,6 +429,11 @@ export function buildPiArgs(spec: AgentRunSpec, env: NodeJS.ProcessEnv = process
   if (spec.systemPrompt) args.push('--append-system-prompt', spec.systemPrompt);
   if (spec.model) args.push('--model', spec.model);
   if (spec.reasoningEffort) args.push('--thinking', spec.reasoningEffort);
+  // Fork: pi keeps a project's `.pi/extensions/` out until the project is trusted, and an RPC run
+  // has no UI to ask with, so a repo's guards never load (#1789). CEZ_PI_PROJECT_EXTENSIONS passes
+  // each top-level guard with `-e` instead, which pi loads in an untrusted project — the run gets
+  // the repo's code and trusts nothing of it (no settings, packages, MCP servers, agents).
+  if (isTruthy(env.CEZ_PI_PROJECT_EXTENSIONS)) args.push(...projectExtensionArgs(spec.cwd));
   const tools = piTools(spec.allowedTools ?? [], env.CEZ_PI_SANDBOX_BASH === '1' ? undefined : spec.bashAllowlist);
   // Fork: `--tools` is an allowlist that also hides extension tools (e.g. the
   // user's `ask_advisor`); CEZ_PI_EXTRA_TOOLS re-admits named ones. Only applied
@@ -440,6 +446,23 @@ export function buildPiArgs(spec: AgentRunSpec, env: NodeJS.ProcessEnv = process
   }
   if (tools.length > 0) args.push('--tools', tools.join(','));
   return args;
+}
+
+/** The `-e` list for a repo's own pi extensions: top-level `.ts`/`.js` files of `.pi/extensions/`,
+ *  the same entries pi would discover itself, in a stable order. A missing directory adds nothing. */
+function projectExtensionArgs(cwd: string): string[] {
+  const dir = join(cwd, '.pi', 'extensions');
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && /\.(ts|js)$/.test(entry.name))
+    .map((entry) => join(dir, entry.name))
+    .sort()
+    .flatMap((file) => ['-e', file]);
 }
 
 function piTools(tools: string[], bashAllowlist?: string[]): string[] {

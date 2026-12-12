@@ -345,7 +345,7 @@ function readVar(source: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 /** An opt-in toggle is on unless it is absent/empty/`0`/`false`. */
-function isTruthy(value: string | undefined): boolean {
+export function isTruthy(value: string | undefined): boolean {
   if (value === undefined) return false;
   const v = value.trim().toLowerCase();
   return v !== '' && v !== '0' && v !== 'false';
