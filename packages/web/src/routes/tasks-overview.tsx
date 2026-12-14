@@ -27,9 +27,9 @@ import { useRunUsage } from '@/api/global-events'
 import { CacheStatusChip } from '@/components/cache-status'
 import { isCezarShell } from '@/lib/phone-app'
 import { usePlanUsageConsumers } from '@/api/plan-usage'
-import { queryKeys, useConfig, useHealth, usePinRun, useReferenceProjectId, useRepo, useRuns, workspaceQueryKeys, writePatchedRunToCaches } from '@/api/queries'
+import { queryKeys, useConfig, useHealth, usePinRun, useProjectRepoBase, useReferenceProjectId, useRepo, useRuns, workspaceQueryKeys, writePatchedRunToCaches } from '@/api/queries'
 import type { PlanUsageConsumerWindow, RunRecord } from '@open-mercato/cezar-api-client'
-import { queryScope } from '@open-mercato/cezar-api-client'
+import { queryScope, RUN_TAGS_MAX } from '@open-mercato/cezar-api-client'
 import { TaskQuickActions, TaskSelectionCheckbox, TasksSelectionToolbar, useTasksOverviewSelection, type TasksOverviewActionHandler } from './tasks-overview-actions'
 import { planLimitCell, planWindowsByRun, PlanLimitCellView } from './tasks-plan-limit'
 import { CenteredState } from '@/components/centered-state'
@@ -38,13 +38,17 @@ import { DiffStatLabel } from '@/components/diff-stat'
 import { DirectionalUsage, runDirectionalUsage } from '@/components/directional-usage'
 import { TitleEditInput, useTitleEditor } from '@/components/editable-title'
 import { FacetFilter } from '@/components/facet-filter'
+import { useOptionalTaskTags } from '@/api/task-tags'
+import { RunTagChips } from '@/components/run-tags'
+import { NO_TASK_TAG, resolveRunTags, type ResolvedRunTag } from '@/lib/task-tags'
 import { useListView } from '@/components/list-view'
 import { Pill } from '@/components/pill'
 import { PinToggle } from '@/components/pin-toggle'
 import { TaskReferenceChip } from '@/components/reference-conflict-action'
+import { RepoBaseContext } from '@/components/task-quick-list'
 import { ReferenceStatusProvider } from '@/components/reference-status'
 import { Segmented } from '@/components/segmented'
-import { StatusDescription, StatusMark } from '@/components/status-mark'
+import { TaskStateDescription, TaskStateDot, TaskStateLegendButton } from '@/components/task-state-dot'
 import { SubtaskToggle } from '@/components/subtask-toggle'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
@@ -60,7 +64,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/toaster'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { UnreadMarker } from '@/components/unread-marker'
-import { deriveAttention, isIdleClosed, type Attention } from '@/lib/attention'
+import { isIdleClosed } from '@/lib/attention'
+import { taskState, taskStateMeta } from '@/lib/task-state'
 import { isReadDoneItem, isUnread, unreadDoneCount } from '@/lib/read-state'
 import {
   CONTROLS_COLUMN_WIDTH_PX,
@@ -249,11 +254,13 @@ export function TasksOverview({
   const all = runs ?? NO_RUNS
   const viewHasRuns = React.useMemo(() => all.some((run) => (view === 'archived') === run.archived), [all, view])
   const automations = React.useMemo(() => automationIndex(all), [all])
+  const tagRegistry = useOptionalTaskTags()
+  const hiddenTags = React.useMemo(() => new Set(tagRegistry?.deletedIds ?? []), [tagRegistry])
   // Origin and facets narrow BEFORE everything else, so the tab counts, the queue-free rows and
   // the compare strips all describe the same list the table shows.
   const narrowed = React.useMemo(
-    () => filterTaskTable(all, origin, filters, automations),
-    [all, origin, filters, automations],
+    () => filterTaskTable(all, origin, filters, automations, hiddenTags),
+    [all, origin, filters, automations, hiddenTags],
   )
   const counts = React.useMemo(() => listCounts(narrowed), [narrowed])
   const planByRun = React.useMemo(() => (planUsage ? planWindowsByRun(planUsage) : undefined), [planUsage])
@@ -337,7 +344,10 @@ export function TasksOverview({
         data-slot="tasks-header"
         className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:h-14 md:px-5"
       >
-        <h1 className="hidden text-base font-semibold md:block">Tasks</h1>
+        <div className="flex items-center gap-1">
+          <h1 className="hidden text-base font-semibold md:block">Tasks</h1>
+          <TaskStateLegendButton />
+        </div>
         {cacheStatus}
         <div className="inline-flex gap-0.5 rounded-md bg-muted p-[3px]">
           <OverviewTab view="active" current={view} onSelect={onViewChange} count={counts.active}>
@@ -412,6 +422,7 @@ export function TasksOverview({
             onFiltersChange={setFilters}
             automations={automations}
             automationNames={automationNames}
+            hiddenTags={hiddenTags}
             sortBy={sortBy}
             onSortByChange={setSortBy}
             columns={
@@ -443,7 +454,7 @@ export function TasksOverview({
             origin={origin}
             hiddenByOrigin={
               origin !== 'all' &&
-              filterTaskTable(sortRuns(all, view), 'all', filters, automations).length > 0
+              filterTaskTable(sortRuns(all, view), 'all', filters, automations, hiddenTags).length > 0
             }
             onShowAll={() => onOriginChange('all')}
             firstRun={firstRun}
@@ -572,6 +583,7 @@ export function TasksOverview({
                   showCost={showCost}
                   onTogglePin={pinToggle}
                   selectable={!!onTaskAction}
+                  selectionMode={selectionMode}
                   selected={selection.ids.has(item.node.run.id)}
                   onSelect={selection.toggle}
                   actionsBusy={selection.busy}
@@ -799,6 +811,7 @@ function TasksFilterBar({
   onFiltersChange,
   automations,
   automationNames,
+  hiddenTags,
   sortBy,
   onSortByChange,
   columns,
@@ -811,6 +824,8 @@ function TasksFilterBar({
   onFiltersChange: (update: (current: TaskTableFilters) => TaskTableFilters) => void
   automations: ReadonlyMap<string, string | undefined>
   automationNames?: ReadonlyMap<string, string>
+  /** Tombstoned task-tag ids (spec 2026-11-23-task-tags). */
+  hiddenTags?: ReadonlySet<string>
   sortBy: SortBy
   onSortByChange: (next: SortBy) => void
   /** The desktop Columns menu, rendered at the bar's end. */
@@ -821,7 +836,15 @@ function TasksFilterBar({
     [runs, view],
   )
   const perOrigin = originCounts(inView, filters, automations)
-  const countsOf = (facet: TaskFacetId) => taskFacetCounts(inView, origin, filters, automations, facet)
+  const countsOf = (facet: TaskFacetId) => taskFacetCounts(inView, origin, filters, automations, facet, hiddenTags)
+  const tagRegistry = useOptionalTaskTags()
+  const tagCounts = countsOf('tags')
+  // Options are the resolved tags present on loaded runs; the facet shows only once one exists.
+  const tagOptions = React.useMemo(() => {
+    const byId = new Map<string, ResolvedRunTag>()
+    for (const run of runs) for (const tag of resolveRunTags(run.tags, tagRegistry)) byId.set(tag.id, tag)
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  }, [runs, tagRegistry])
   const statusCounts = countsOf('statuses')
   const workflowCounts = countsOf('workflows')
   const automationCounts = countsOf('automations')
@@ -873,6 +896,20 @@ function TasksFilterBar({
         }))}
         emptyLabel="No tasks to filter"
       />
+      {tagOptions.length > 0 ? (
+        <FacetFilter
+          slot="task-tag"
+          label="Tag"
+          selected={filters.tags}
+          onToggle={(value) => toggle('tags', value)}
+          onClear={() => clear('tags')}
+          options={[
+            ...tagOptions.map((tag) => ({ value: tag.id, label: tag.name, count: tagCounts.get(tag.id) ?? 0 })),
+            { value: NO_TASK_TAG, label: 'No tag', count: tagCounts.get(NO_TASK_TAG) ?? 0 },
+          ]}
+          emptyLabel="No tagged tasks"
+        />
+      ) : null}
       {origin !== 'regular' && automationIds.length > 0 ? (
         <FacetFilter
           slot="automation"
@@ -1030,6 +1067,8 @@ const HIDE_CHEVRON_CLASS =
   'size-3 opacity-0 transition-opacity group-hover/th:opacity-70 group-focus-within/th:opacity-70 no-hover:opacity-55'
 
 /** `overflow-hidden` goes with the fixed table layout: a nowrap cell must clip, not spill. */
+/** Controls that own their click: a row/card click on one must never also open the task. */
+const CLICK_OWNER_SELECTOR = 'a, button, input, [data-slot="pr-chip"], [data-slot="issue-chip"]'
 const TD_BASE = 'h-11 overflow-hidden border-b border-border px-2.5 whitespace-nowrap first:pl-4 last:pr-4'
 
 /**
@@ -1042,13 +1081,23 @@ function isQuietStatus(run: RunRecord): boolean {
   return run.archived || run.status === 'done' || run.status === 'cancelled' || isIdleClosed(run)
 }
 
-/** A shape per outcome, not a colour alone (WCAG 1.4.1); the Archived view, where outcomes mix,
- *  also prints the word. */
-function QuietStatus({ attention, archived, className }: { attention: Attention; archived: boolean; className?: string }) {
+/** A live run's state as a pill; the dot is decorative because the word beside it says the state. */
+function StatePill({ run, scheduled, className }: { run: RunRecord; scheduled: ReturnType<typeof scheduledResume>; className?: string }) {
+  const state = taskState(run)
+  return (
+    <Pill leading={<TaskStateDot state={state} decorative />} className={className} title={scheduled?.title}>
+      {taskStateMeta(state).label}
+      {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
+    </Pill>
+  )
+}
+
+/** One canonical dot rule across both views; the Archived view, where outcomes mix, also prints the word. */
+function QuietStatus({ run, archived, className }: { run: RunRecord; archived: boolean; className?: string }) {
   return (
     // `px-2.5` is the pill's own padding, so the mark sits on one vertical line down the column.
     <span data-slot="status-quiet" className={cn('inline-flex h-5 items-center px-2.5', className)}>
-      <StatusMark attention={attention} showLabel={archived} />
+      <TaskStateDot run={run} showLabel={archived} />
     </span>
   )
 }
@@ -1159,11 +1208,11 @@ const TableRow = React.memo(function TableRow({
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
   const cost = formatCost(run.costUsd)
-  const reference = taskReference(run)
+  const repoBase = React.useContext(RepoBaseContext)
+  const reference = taskReference(run, repoBase)
 
   return (
     <tr
@@ -1174,7 +1223,13 @@ const TableRow = React.memo(function TableRow({
       // stylesheet) should be able to ask how deep a row sits without parsing an indent.
       data-depth={depth}
       onClick={(event) => {
-        if ((event.target as Element).closest('a, button, input')) return
+        if ((event.target as Element).closest(CLICK_OWNER_SELECTOR)) return
+        // While selecting, a click that misses the checkbox toggles the row; navigating away
+        // would drop the whole selection. The title link still opens the task.
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="group/row cursor-pointer hover:bg-muted"
@@ -1245,7 +1300,6 @@ const TableRow = React.memo(function TableRow({
             childCount={childCount}
             subtasksExpanded={subtasksExpanded}
             onToggleSubtasks={onToggleSubtasks}
-            attention={attention}
             scheduled={scheduled}
             reference={reference}
             cost={cost}
@@ -1270,7 +1324,6 @@ function TaskTableCell({
   childCount,
   subtasksExpanded,
   onToggleSubtasks,
-  attention,
   scheduled,
   reference,
   cost,
@@ -1289,7 +1342,6 @@ function TaskTableCell({
   childCount: number
   subtasksExpanded: boolean
   onToggleSubtasks: (id: string) => void
-  attention: ReturnType<typeof deriveAttention>
   scheduled: ReturnType<typeof scheduledResume>
   reference: ReturnType<typeof taskReference>
   cost: string
@@ -1299,19 +1351,17 @@ function TaskTableCell({
   sortBy: SortBy
   gitRepo: boolean
 }) {
+  const repoBase = React.useContext(RepoBaseContext)
   switch (column.id) {
     case 'status':
       return (
         <td data-column-id={column.id} className={TD_BASE}>
           {isQuietStatus(run) ? (
-            <QuietStatus attention={attention} archived={Boolean(run.archived)} />
+            <QuietStatus run={run} archived={Boolean(run.archived)} />
           ) : (
             /* A scheduled run wears its appointment in the pill, the way a queued one wears its
                queue position — the row's whole answer to "what is this waiting for?". */
-            <Pill dot={attention.tone} pulse={attention.pulse} title={scheduled?.title}>
-              {attention.label}
-              {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-            </Pill>
+            <StatePill run={run} scheduled={scheduled} />
           )}
         </td>
       )
@@ -1355,7 +1405,7 @@ function TaskTableCell({
     case 'reference':
       return (
         <td data-column-id={column.id} className={TD_BASE}>
-          {reference ? <TaskReferenceChip run={run} reference={reference} /> : <Dash />}
+          {reference ? <TaskReferenceChip run={run} reference={reference} repoBase={repoBase} /> : <Dash />}
         </td>
       )
     case 'tokens':
@@ -1470,9 +1520,11 @@ function TitleCell({
       >
         {title}
         {/* The status cell may be folded, and a quiet one is a glyph: the title says it too. */}
-        {quiet ? <StatusDescription id={statusId} attention={deriveAttention(run)} /> : null}
+        {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
         {unread ? <UnreadMarker /> : null}
       </Link>
+      {/* One chip plus `+N`: the title keeps the cell's width. */}
+      <RunTagChips tags={run.tags} max={1} className="shrink-0" />
       {/* What a DISPATCHED row is for — `review` or `implement` — so a tester can tell a child
           from a task a person typed without opening it. Null on every root. */}
       {dispatchKindLabel(run) ? (
@@ -1589,7 +1641,7 @@ const TaskCard = React.memo(function TaskCard({
   showCost,
   onTogglePin,
   gitRepo,
-  selectable, selected, onSelect, actionsBusy, onAction,
+  selectable, selectionMode, selected, onSelect, actionsBusy, onAction,
 }: {
   run: RunRecord
   /** Nesting level under the task that dispatched this one; 0 for a top-level card. */
@@ -1605,16 +1657,18 @@ const TaskCard = React.memo(function TaskCard({
   onTogglePin?: (run: RunRecord, pinned: boolean) => void
   gitRepo: boolean
   selectable: boolean
+  /** Same as the row's: while selecting, a card-body click toggles instead of opening. */
+  selectionMode: boolean
   selected: boolean
   onSelect: (id: string) => void
   actionsBusy: boolean
   onAction: ReturnType<typeof useTasksOverviewSelection>['apply']
 }) {
   const navigate = useNavigate()
-  const attention = deriveAttention(run)
   const scheduled = scheduledResume(run)
   const to = `/tasks/${run.id}`
-  const reference = taskReference(run)
+  const repoBase = React.useContext(RepoBaseContext)
+  const reference = taskReference(run, repoBase)
   // Read/unread (#unread-done-items) — the same promote-unread / dim-read treatment as the row.
   const unread = isUnread(run)
   const readDone = isReadDoneItem(run)
@@ -1638,7 +1692,7 @@ const TaskCard = React.memo(function TaskCard({
       )}
     >
       {runTitle(run)}
-      {quiet ? <StatusDescription id={statusId} attention={attention} /> : null}
+      {quiet ? <TaskStateDescription id={statusId} run={run} /> : null}
       {unread ? <UnreadMarker /> : null}
     </Link>
   )
@@ -1655,7 +1709,11 @@ const TaskCard = React.memo(function TaskCard({
       onClick={(event) => {
         // `button` as well as `a` since the card grew the pin (#935): a control inside the card
         // owns its own click, exactly as the desktop row has always had it.
-        if ((event.target as Element).closest('a, button, input')) return
+        if ((event.target as Element).closest(CLICK_OWNER_SELECTOR)) return
+        if (selectable && selectionMode) {
+          if (!actionsBusy) onSelect(run.id)
+          return
+        }
         navigate(to)
       }}
       className="cursor-pointer rounded-lg border border-border bg-card px-3.5 py-3 shadow-xs"
@@ -1666,12 +1724,9 @@ const TaskCard = React.memo(function TaskCard({
         {selectable ? <TaskSelectionCheckbox label={`Select ${runTitle(run)}`} checked={selected}
           disabled={actionsBusy} onChange={() => onSelect(run.id)} /> : null}
         {quiet ? (
-          <QuietStatus attention={attention} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
+          <QuietStatus run={run} archived={Boolean(run.archived)} className="mt-1.5 px-1" />
         ) : (
-          <Pill dot={attention.tone} pulse={attention.pulse} className="mt-px shrink-0" title={scheduled?.title}>
-            {attention.label}
-            {scheduled ? <span className="tabular-nums">{scheduled.label}</span> : null}
-          </Pill>
+          <StatePill run={run} scheduled={scheduled} className="mt-px shrink-0" />
         )}
         {quiet ? title : null}
         {/* Same kind chip as the table's Task cell — what this dispatched card is for. */}
@@ -1749,10 +1804,12 @@ const TaskCard = React.memo(function TaskCard({
           </>
         )}
         {reference ? (
-          <TaskReferenceChip run={run} reference={reference} className="h-5" />
+          <TaskReferenceChip run={run} reference={reference} repoBase={repoBase} className="h-5" />
         ) : null}
         {selectable ? <TaskQuickActions run={run} busy={actionsBusy} onAction={onAction} /> : null}
       </div>
+      {/* Tags get the card's last line, all of them: beside the title they left it one word wide. */}
+      <RunTagChips tags={run.tags} max={RUN_TAGS_MAX} className="mt-2 flex flex-wrap" />
     </div>
   )
 })
@@ -1911,6 +1968,8 @@ export function TasksOverviewRoute() {
   // provider wraps it instead, so the chips deep in the table and the cards read their status
   // from context and nothing in between has to relay it.
   const projectId = useReferenceProjectId()
+  // Same repo base the sidebar and All tasks pass, so a number-only chip links to GitHub (#2678).
+  const repoBase = useProjectRepoBase()
   const referenceRequests = React.useMemo(
     () =>
       // `taskReference`, singular: this table paints exactly one chip per row (the strongest
@@ -1918,16 +1977,17 @@ export function TasksOverviewRoute() {
       projectId === undefined
         ? []
         : (runs.data ?? []).flatMap((run) =>
-            taskReferences(run).map((reference) => ({
+            taskReferences(run, repoBase).map((reference) => ({
               projectId,
               kind: reference.kind,
               number: reference.number,
             })),
           ),
-    [runs.data, projectId],
+    [runs.data, projectId, repoBase],
   )
 
   return (
+    <RepoBaseContext.Provider value={repoBase}>
     <ReferenceStatusProvider projectId={projectId} requests={referenceRequests}>
       <TasksOverview
         // A new `?status=` while already here (a quick action) re-seeds the facets.
@@ -1962,5 +2022,6 @@ export function TasksOverviewRoute() {
         cacheStatus={<CacheStatusChip queryKey={queryKeys.runs.list()} isFetching={runs.isFetching} isError={runs.isError} />}
       />
     </ReferenceStatusProvider>
+    </RepoBaseContext.Provider>
   )
 }

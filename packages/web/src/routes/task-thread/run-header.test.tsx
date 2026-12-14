@@ -227,6 +227,35 @@ describe('collapse header — the minimalist view short of full screen', () => {
     expect(localStorage.getItem('cez:run-header-collapsed')).toBeNull()
   })
 
+  it('puts the tag editor last on the wrapping meta line, never in the clipped title row', () => {
+    stubFetch()
+    renderHeader(run('done'))
+    expect(document.querySelector('[data-slot="run-title-row"] [data-slot="run-tags"]')).toBeNull()
+    const meta = document.querySelector('[data-slot="run-meta"]')!
+    expect(meta.lastElementChild?.getAttribute('data-slot')).toBe('run-tags')
+    expect(meta.lastElementChild!.className).not.toContain('overflow-hidden')
+  })
+
+  it('a folded desktop header still shows the tags beside the title', () => {
+    localStorage.setItem('cez:run-header-collapsed', '1')
+    stubFetch()
+    renderHeader(run('done', { tags: [{ id: 'tt-tag00001', name: 'hello' }] }))
+    const chips = document.querySelector('[data-slot="run-title-row"] [data-slot="run-tag-chips"]')!
+    expect(chips.textContent).toContain('hello')
+    expect(chips.className).toContain('max-md:hidden')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand header' }))
+    expect(document.querySelector('[data-slot="run-title-row"] [data-slot="run-tag-chips"]')).toBeNull()
+  })
+
+  it('"Tags…" unfolds a folded header so the picker has its anchor', async () => {
+    localStorage.setItem('cez:run-header-collapsed', '1')
+    stubFetch()
+    renderHeader(run('done'))
+    const menu = await openMenu()
+    fireEvent.click(menu.getByRole('menuitem', { name: /Tags…/ }))
+    await waitFor(() => expect(details().className).not.toContain('md:hidden'))
+  })
+
   it('opens folded when this browser folded it last time', () => {
     localStorage.setItem('cez:run-header-collapsed', '1')
     stubFetch()
@@ -540,7 +569,7 @@ describe('the ⋯ menu is the palette\'s command list', () => {
     const headings = [...document.querySelectorAll('[data-slot="run-actions-menu"] [data-slot="dropdown-menu-label"]')].map((el) => el.textContent)
     expect(headings).toEqual(['Actions', 'Git', 'Task'])
     expect(menuLabels(menu)).toEqual([
-      'Mark unread', 'Pin', 'Rename…', 'Copy take-over command',
+      'Mark unread', 'Pin', 'Rename…', 'Tags…', 'Copy take-over command',
       'Create PR', 'Create draft PR', 'Update branch', 'Remove worktree…',
       'Archive', 'Delete…',
     ])
@@ -601,6 +630,25 @@ describe('the takeover command lives behind "Copy take-over command"', () => {
   })
 })
 
+describe('a task whose own PR merged or closed after its wait began', () => {
+  const ended = (state: 'merged' | 'closed') => ({ prEnded: { number: 17, state, at: '2026-12-02T09:00:00.000Z' } })
+  const stale = run('waiting', { waitingSince: '2026-10-14T10:00:00.000Z', ...ended('merged') })
+
+  it('shows no "Asked" chip and no Answer, but the quiet "Merged" word', () => {
+    expect(statusChipLabel(stale)).toBeNull()
+    expect(closedStatusWord(stale)).toBe('Merged')
+    expect(closedStatusWord(run('review', { finishedAt: '2026-10-14T10:00:00.000Z', ...ended('closed') }))).toBe('PR closed')
+    expect(primaryRunAction(stale, { git: null, changesShowing: false })?.kind).not.toBe('answer')
+    expect(primaryRunAction(run('failed', { awaitingAnswerSince: '2026-10-14T10:00:00.000Z', ...ended('merged') }), { git: null, changesShowing: false })?.kind).not.toBe('answer')
+  })
+
+  it('still asks when the question came after the merge', () => {
+    const fresh = run('waiting', { waitingSince: '2026-12-02T10:00:00.000Z', ...ended('merged') })
+    expect(statusChipLabel(fresh)).toBe('Asked')
+    expect(primaryRunAction(fresh, { git: null, changesShowing: false })).toEqual({ kind: 'answer' })
+  })
+})
+
 describe('the status word (Proposal 7): open states only', () => {
   it.each([
     ['review', run('review'), 'Needs review'],
@@ -637,21 +685,32 @@ describe('the status word (Proposal 7): open states only', () => {
     expect(words[1]?.className).toContain('md:hidden')
   })
 
-  it('an idle-closed task reads "Done", the close only a neutral tooltip', () => {
+  it('a task closed after inactivity reads a quiet "Closed after … · write to reopen it", never a failure', () => {
     stubFetch()
     renderHeader(run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }))
     expect(document.querySelector('[data-slot="pill"]')).toBeNull()
     const words = [...document.querySelectorAll('[data-slot="run-status-word"]')]
-    expect(words.map((word) => word.textContent)).toEqual(['Done', 'Done'])
-    expect(words[0]?.getAttribute('title')).toContain('closed after inactivity')
-    expect(document.body.textContent).not.toMatch(/\bIdle\b|closed · idle/i)
+    expect(words.map((word) => word.textContent)).toEqual(['Closed after inactivity · write to reopen it', 'Closed after inactivity · write to reopen it'])
+    expect(words[0]?.className).toContain('text-muted-foreground')
+    expect(words[0]?.getAttribute('title')).toContain('Not a failure')
+    const dot = document.querySelector('[data-slot="run-status-dot"]')
+    expect(dot?.getAttribute('aria-label')).toBe('closed after inactivity')
+    expect(document.body.textContent).not.toMatch(/\bFailed\b|closed · idle/i)
+  })
+
+  it('an idle-parked wait quiet for 7 days reads closed, not "Asked"', () => {
+    stubFetch()
+    renderHeader(run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' }))
+    expect(document.querySelector('[data-slot="pill"]')).toBeNull()
+    const words = [...document.querySelectorAll('[data-slot="run-status-word"]')]
+    expect(words[0]?.textContent).toBe('Closed after 7 days · write to reopen it')
   })
 
   it.each([
     ['done', run('done'), 'Done'],
     ['cancelled', run('cancelled'), 'Cancelled'],
-    // An idle close is not a status: the calm outcome, the close only as a tooltip.
-    ['idle-closed', run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }), 'Done'],
+    // Closed after inactivity: a quiet word, never a failure (task-state rule).
+    ['idle-closed', run('failed', { idleClosedAt: '2026-07-14T13:00:00.000Z' }), 'Closed after inactivity · write to reopen it'],
     ['an open state has its chip instead', run('review'), null],
     ['failed has its chip instead', run('failed'), null],
   ] as const)('closed status word: %s', (_name, record, word) => {
@@ -2701,7 +2760,8 @@ describe('the facts line reads cleanly on both sides of the breakpoint', () => {
           return !/(^|\s)hidden(\s|$)/.test(className)
         })
         .map((node) => node.textContent?.trim())
-    expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0'])
-    expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0'])
+    // The tag editor closes the line on both breakpoints (its "Tag" add button when untagged).
+    expect(reads('desktop')).toEqual(['quick-task', '·', '1 of 1 done', '·', 'cez/r1', '·', '+1 −0', '·', 'Tag'])
+    expect(reads('phone')).toEqual(['Needs review', '·', '1 of 1 done', '·', '+1 −0', '·', 'Tag'])
   })
 })
