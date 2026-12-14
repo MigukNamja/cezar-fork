@@ -296,6 +296,7 @@ describe('ThreadView', () => {
   it('waiting → the paused hint (pulsing dot) in the dock, right above an ENABLED composer', () => {
     renderView(<ThreadView run={run('waiting')} thread={reduceThread(EVENTS)} />)
     const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(document.querySelector('[data-slot="thread-dock"]')?.className).toContain('min-w-0')
     expect(hint?.textContent).toContain('The agent is paused, waiting for your reply')
     expect(hint?.querySelector('[data-slot="status-dot"]')).not.toBeNull()
     // A phone wraps the hint text in its own column; End session stays one line and finger-sized.
@@ -779,6 +780,40 @@ describe('ThreadView', () => {
     expect(document.querySelector('[data-slot="thread-footer"]')?.textContent).toContain('continue to resume it')
   })
 
+  it('an idle-parked wait reads quietly closed, and its composer invites writing to reopen it', () => {
+    renderView(
+      <ThreadView
+        run={run('waiting', { waitingSince: '2026-07-14T13:00:00.000Z', idleClosedAt: '2026-07-14T13:15:00.000Z' })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const hint = document.querySelector('[data-slot="thread-dock"] [data-slot="paused-hint"]')
+    expect(hint?.textContent).toContain('Closed after 7 days · write to reopen it')
+    expect(hint?.textContent).not.toContain('waiting for your reply')
+    expect(hint?.querySelector('[data-slot="status-dot"]')?.className).not.toContain('animate-pulse')
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    expect(textarea.disabled).toBe(false)
+    expect(textarea.placeholder).toBe('Closed after 7 days · write to reopen it…')
+  })
+
+  it('a legacy idle close continues from the composer, with the same quiet invitation', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    renderView(
+      <ThreadView
+        run={run('failed', {
+          idleClosedAt: '2026-07-14T13:15:00.000Z',
+          steps: [
+            { id: 'task', name: 'Do the task', kind: 'agent', status: 'failed', iterations: 1, tokensUsed: 0, sessionId: 's-1' },
+          ],
+        })}
+        thread={reduceThread(EVENTS)}
+      />,
+    )
+    const textarea = screen.getByLabelText('Reply to the agent') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.disabled).toBe(false))
+    expect(textarea.placeholder).toBe('Closed after inactivity · write to reopen it…')
+  })
+
   it('closed but resumable → the composer stays enabled, and sending is Continue', async () => {
     // Closing the usage popover hands focus back to its chip, whose tooltip arrow measures itself.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -1223,6 +1258,42 @@ describe('ThreadView', () => {
       expect(await screen.findByText(/Diff comments kept — \/compact is a command/)).not.toBeNull()
       expect(screen.getByText('page.tsx +11')).not.toBeNull()
       expect(commentWrites()).toEqual([])
+    })
+
+    it('adds a passage of the reply as ONE quote chip, however often Add to chat is pressed', async () => {
+      const { commentWrites, posted, composer, sendButton } = withDiffCommentDraft(ok)
+      await screen.findByText('page.tsx +11')
+      const box = Range.prototype.getBoundingClientRect
+      Range.prototype.getBoundingClientRect = () =>
+        ({ top: 300, bottom: 320, left: 100, width: 200, height: 20, right: 300, x: 100, y: 300, toJSON: () => ({}) }) as DOMRect
+      try {
+        const paragraph = screen.getByText('cockpit').closest('p')!
+        const addTwice = async () => {
+          for (let i = 0; i < 2; i++) {
+            const range = document.createRange()
+            range.selectNodeContents(paragraph)
+            window.getSelection()!.removeAllRanges()
+            window.getSelection()!.addRange(range)
+            await act(async () => {
+              fireEvent.pointerUp(paragraph)
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+            fireEvent.click(await screen.findByRole('button', { name: /Add to chat/ }))
+          }
+        }
+        await addTwice()
+        await waitFor(() => expect(document.querySelectorAll('[data-slot="diff-comment-chip"][data-kind="quote"]')).toHaveLength(1))
+        await waitFor(() => expect(commentWrites().at(-1)).toContain('"kind":"quote"'))
+        expect(JSON.parse(commentWrites().at(-1)!).filter((c: { kind?: string }) => c.kind === 'quote')).toHaveLength(1)
+
+        // Held back from a backend command with the line comments — and named for what they are.
+        fireEvent.change(composer(), { target: { value: '/compact' } })
+        fireEvent.click(sendButton())
+        await waitFor(() => expect(posted()).toMatchObject({ text: '/compact' }))
+        expect(await screen.findByText(/^Comments kept — \/compact is a command/)).not.toBeNull()
+      } finally {
+        Range.prototype.getBoundingClientRect = box
+      }
     })
 
     it('lets the diff comments ride a registry skill, which the server expands', async () => {
@@ -1678,6 +1749,14 @@ describe('ThreadView', () => {
     expect(placeholder?.textContent).toContain('Waiting for a free agent slot')
     expect(placeholder?.textContent).toContain('quick-task · starts automatically')
     expect(document.querySelector('[data-slot="thread-empty"]')).toBeNull()
+  })
+
+  it('a queued run waiting for a worktree slot says so and keeps Start now (spec 2026-12-04-machine-resource-caps)', () => {
+    renderView(<ThreadView run={run('queued', { queueWaitReason: { kind: 'worktree-slot', limit: 6 } })} thread={reduceThread([])} />)
+    const placeholder = document.querySelector('[data-slot="queued-state"]')
+    expect(placeholder?.textContent).toContain('Waiting for a worktree slot: 6 active on this computer')
+    expect(placeholder?.textContent).toContain('starts automatically when a task session ends or idles out')
+    expect(document.querySelector('[data-slot="start-now"]')).not.toBeNull()
   })
 
   it('the queued placeholder\'s Start now posts start-now; a usage-limit hold hides it', async () => {

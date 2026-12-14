@@ -10,7 +10,7 @@ import type { AgentEvent, AgentRunResult } from './agent-runner.js';
 import { buildChildEnv } from './agent-env.js';
 import { detectEnvironment } from './backend-detect.js';
 import { createRunner } from './runner-factory.js';
-import { buildPiArgs, PiRunner } from './pi-runner.js';
+import { buildPiArgs, piSupportsSessionId, PiRunner } from './pi-runner.js';
 
 /**
  * The `pi` runner (#387): a new AgentBackend slotted into the runner seam as
@@ -133,6 +133,9 @@ describe('pi mid-session model switch (#21)', () => {
   });
 });
 
+/** The argv tests carry no sessionId, so the session flag never shows; env is the third argument. */
+const CAPS = { sessionIdFlag: true };
+
 describe('pi RPC argv', () => {
   it('uses pi RPC mode, exact session selection, provider/model, and pi tool names', () => {
     expect(
@@ -148,7 +151,7 @@ describe('pi RPC argv', () => {
     ).toEqual([
       '--mode',
       'rpc',
-      '--session',
+      '--session-id',
       'session-1',
       '--append-system-prompt',
       'Keep changes focused.',
@@ -168,6 +171,36 @@ describe('pi RPC argv', () => {
     ]);
   });
 
+  it('old pi (no --session-id): fresh run passes no session flag, resume uses --session', () => {
+    const old = { sessionIdFlag: false };
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task', sessionId: 's1' }, old)).toEqual(['--mode', 'rpc']);
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task', sessionId: 's1', resume: true }, old)).toEqual([
+      '--mode',
+      'rpc',
+      '--session',
+      's1',
+    ]);
+  });
+
+  it('detects --session-id support from `--help`, cached per binary, defaulting to supported', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pi-help-'));
+    const mk = (name: string, help: string): string => {
+      const f = join(dir, name);
+      writeFileSync(f, `#!/bin/sh\necho '${help}'\n`, { mode: 0o755 });
+      return f;
+    };
+    const dry = process.env.CEZ_DRY_RUN;
+    delete process.env.CEZ_DRY_RUN;
+    try {
+      expect(piSupportsSessionId(mk('old', '--session <path|id>  Use specific session'), process.env)).toBe(false);
+      expect(piSupportsSessionId(mk('new', '--session-id <id>  x\n--session <id>'), process.env)).toBe(true);
+      expect(piSupportsSessionId(join(dir, 'missing'), process.env)).toBe(true);
+    } finally {
+      if (dry !== undefined) process.env.CEZ_DRY_RUN = dry;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed by disabling bash when a command-prefix allowlist cannot be represented', () => {
     expect(
       buildPiArgs({
@@ -182,15 +215,15 @@ describe('pi RPC argv', () => {
   it('re-admits extension tools named in CEZ_PI_EXTRA_TOOLS, only under an allowlist', () => {
     const spec = { cwd: '/repo', userPrompt: 'task', allowedTools: ['Read'] };
     const env = { CEZ_PI_EXTRA_TOOLS: 'ask_advisor, record_advisor_outcome,read' };
-    expect(buildPiArgs(spec, env)).toEqual(['--mode', 'rpc', '--tools', 'read,ask_advisor,record_advisor_outcome']);
-    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task' }, env)).toEqual(['--mode', 'rpc']);
+    expect(buildPiArgs(spec, CAPS, env)).toEqual(['--mode', 'rpc', '--tools', 'read,ask_advisor,record_advisor_outcome']);
+    expect(buildPiArgs({ cwd: '/repo', userPrompt: 'task' }, CAPS, env)).toEqual(['--mode', 'rpc']);
   });
 
   it('keeps bash under an allowlist only when CEZ_PI_SANDBOX_BASH is 1', () => {
     const spec = { cwd: '/repo', userPrompt: 'task', allowedTools: ['Read', 'Bash'], bashAllowlist: ['npm test'] };
-    expect(buildPiArgs(spec, { CEZ_PI_SANDBOX_BASH: '1' })).toEqual(['--mode', 'rpc', '--tools', 'read,bash']);
-    expect(buildPiArgs(spec, { CEZ_PI_SANDBOX_BASH: '0' })).toEqual(['--mode', 'rpc', '--tools', 'read']);
-    expect(buildPiArgs(spec, {})).toEqual(['--mode', 'rpc', '--tools', 'read']);
+    expect(buildPiArgs(spec, CAPS, { CEZ_PI_SANDBOX_BASH: '1' })).toEqual(['--mode', 'rpc', '--tools', 'read,bash']);
+    expect(buildPiArgs(spec, CAPS, { CEZ_PI_SANDBOX_BASH: '0' })).toEqual(['--mode', 'rpc', '--tools', 'read']);
+    expect(buildPiArgs(spec, CAPS, {})).toEqual(['--mode', 'rpc', '--tools', 'read']);
   });
 
   it('passes a repo\u2019s own pi extensions with -e only when CEZ_PI_PROJECT_EXTENSIONS is on', () => {
@@ -201,13 +234,13 @@ describe('pi RPC argv', () => {
       for (const name of ['tail-floor.ts', 'ghhost-guard.ts', 'notes.md', '.hidden.ts']) writeFileSync(join(dir, name), '');
       writeFileSync(join(dir, 'gitleaks-gate', 'classify.ts'), '');
       const spec = { cwd: repo, userPrompt: 'task' };
-      expect(buildPiArgs(spec, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual([
+      expect(buildPiArgs(spec, CAPS, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual([
         '--mode', 'rpc',
         '-e', join(dir, 'ghhost-guard.ts'),
         '-e', join(dir, 'tail-floor.ts'),
       ]);
-      expect(buildPiArgs(spec, {})).toEqual(['--mode', 'rpc']);
-      expect(buildPiArgs(spec, { CEZ_PI_PROJECT_EXTENSIONS: '0' })).toEqual(['--mode', 'rpc']);
+      expect(buildPiArgs(spec, CAPS, {})).toEqual(['--mode', 'rpc']);
+      expect(buildPiArgs(spec, CAPS, { CEZ_PI_PROJECT_EXTENSIONS: '0' })).toEqual(['--mode', 'rpc']);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -216,7 +249,7 @@ describe('pi RPC argv', () => {
   it('adds nothing when the repo has no extensions directory', () => {
     const repo = mkdtempSync(join(tmpdir(), 'cez-pi-ext-'));
     try {
-      expect(buildPiArgs({ cwd: repo, userPrompt: 'task' }, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual(['--mode', 'rpc']);
+      expect(buildPiArgs({ cwd: repo, userPrompt: 'task' }, CAPS, { CEZ_PI_PROJECT_EXTENSIONS: '1' })).toEqual(['--mode', 'rpc']);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -292,6 +325,10 @@ vi.mock('node:child_process', async (importOriginal) => {
       spawnHook.override ? spawnHook.override() : actual.spawn(...args),
   };
 });
+
+// The fake-pi helpers below install a spawn override, and not every one of them clears it; without
+// this a later test that spawns a real binary is handed the previous test's fake child.
+afterEach(() => { spawnHook.override = null; });
 
 describe('pi session input after child exit', () => {
   it.each([false, true])(
@@ -549,5 +586,41 @@ describe('pi is not given a prompt until it runs the model asked for', () => {
     });
     await pi.expectFailure(/pi would not stay on "anthropic\/claude-sonnet-5-5"/);
     expect(pi.commands.some((c) => c.type === 'prompt')).toBe(false);
+  });
+});
+
+describe('a stop cezar sent is not a pi failure', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  it('settles an interrupt that comes back as exit 143 without an error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.on('SIGTERM', () => process.exit(143));\nconsole.log(JSON.stringify({type:'response',command:'get_state',success:true,data:{sessionId:'s1'}}));\nsetInterval(() => {}, 1000);\n`,
+      { mode: 0o755 },
+    );
+    const events: AgentEvent[] = [];
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const session = new PiRunner({ bin, timeoutMs: 0 }).startSession({ cwd: dir, userPrompt: 'hi' }, (e) => {
+      events.push(e);
+      if (e.type === 'session') ready();
+    });
+    await started;
+    session.interrupt();
+    await expect(session.result).resolves.toMatchObject({ sessionId: 's1' });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.at(-1)).toEqual({ type: 'done' });
+  });
+
+  it('still reports a real exit 143 nobody asked for', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cez-pi-term-'));
+    dirs.push(dir);
+    const bin = join(dir, 'pi.mjs');
+    writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--help')) { console.log('--session-id'); process.exit(0); }\nprocess.exit(143);\n`, { mode: 0o755 });
+    await expect(new PiRunner({ bin, timeoutMs: 0 }).run({ cwd: dir, userPrompt: 'hi' })).rejects.toThrow('exited with code 143');
   });
 });
