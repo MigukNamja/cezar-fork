@@ -308,5 +308,31 @@ describe('automations gate (#801, default-on since spec 2026-09-14)', () => {
       expect(baselineLogs).toHaveLength(1);
       expect(baselineLogs[0]?.reason).toContain('never polled successfully');
     });
+
+    it('warns once on a failed remote probe and keeps it repairable, not a github-less handle', async () => {
+      // repoRoot is a plain tempdir: the boot-time probe (`git rev-parse`) fails. A failed probe
+      // is not evidence the project has no GitHub remote — committing that as a durable verdict
+      // silently disarmed the project's poll kind for the life of the process (#39: a 23h-old
+      // boot-time probe failure left `ready-for-agent` issues unpolled while the cockpit reported
+      // the workspace as scheduled). The probe must instead register as pending: warned once,
+      // re-probed on rechecks, repairable the moment git answers again.
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const server = startServer(
+        { repoRoot, store, manager: { isActive: () => false } as unknown as RunManager, version: '0.0.0-test' },
+        0,
+      );
+      try {
+        await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+        await vi.waitFor(() => {
+          const messages = warn.mock.calls.map(([message]) => String(message));
+          expect(messages.some((m) => m.includes('the remote probe failed') && m.includes('stay off until the probe succeeds'))).toBe(true);
+        }, { timeout: 4000, interval: 10 });
+        // Once, not per arm: the recheck re-probes without spamming the operator.
+        const probeWarns = warn.mock.calls.filter(([message]) => String(message).includes('the remote probe failed'));
+        expect(probeWarns).toHaveLength(1);
+      } finally {
+        server.close();
+      }
+    });
   });
 });

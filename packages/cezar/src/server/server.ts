@@ -11591,13 +11591,31 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
     effectiveSkillsAutoUpdate(await loadWorkspaceConfig()));
   // Every registered project gets a handle (spec 2026-09-14): `github` only when the remote is
   // on GitHub (github.com or Enterprise) — a project without one still fires its scheduled automations.
-  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string } }>();
+  const automationProjects = new Map<string, { root: string; github?: { owner: string; repo: string; host: string }; githubPending?: boolean }>();
+  // Projects whose remote probe failed at registration, warned about once so a failing probe does
+  // not log on every reschedule.
+  const pendingProbes = new Set<string>();
   // A second instance from the one the HTTP routes use (out of scope here, built inside the app
   // function) — cheap: `createTrackerService` performs no I/O at construction, only a small
   // per-connection provider cache that duplicating costs nothing correctness-wise.
   const automationTrackers = createTrackerService();
   const registerAutomationProject = async (id: string, root: string): Promise<void> => {
-    const parsed = parseRemote((await getRepoInfo(root))?.remote ?? '');
+    // `requireRemoteRead`: a probe that failed is not evidence of a remote-less project. Without
+    // it a transient failure at boot committed a github-less handle and silently skipped the
+    // project's GitHub automations for good (#39 — a whole day of missed `ready-for-agent`
+    // issues). A failed probe now registers the project as pending: the scheduler re-probes it
+    // on the next reschedule and recheck wake.
+    const info = await getRepoInfo(root, { requireRemoteRead: true });
+    if (!info) {
+      if (!pendingProbes.has(id)) {
+        pendingProbes.add(id);
+        warnAutomations(`Automations for project ${id}: the remote probe failed (${root}); its GitHub automations stay off until the probe succeeds.`);
+      }
+      automationProjects.set(id, { root, githubPending: true });
+      return;
+    }
+    pendingProbes.delete(id);
+    const parsed = parseRemote(info.remote ?? '');
     automationProjects.set(id, { root, ...(parsed && isGithubHost(parsed.host) ? { github: { owner: parsed.owner, repo: parsed.repo, host: parsed.host } } : {}) });
   };
   const automationScheduler = new WorkspaceAutomationScheduler({
@@ -11630,6 +11648,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
             onPullRequestObserved: ({ url, timestamp }) => reportPrObservation(project.root, url, { at: timestamp }),
           },
         } : {}),
+        ...(project.githubPending ? { githubPending: true } : {}),
         // Present unconditionally (unlike `github`, precomputed above from a sync remote parse):
         // whether the project actually has a tracker connection is resolved lazily, at poll time,
         // by `getDriver()` — a project with none simply fails that call and the scheduler backs off.
@@ -11677,6 +11696,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       if (typeof id === 'string') {
         automationCoordinator.remove(id);
         automationProjects.delete(id);
+        pendingProbes.delete(id);
         rescheduleAutomations();
       }
     }
@@ -11698,7 +11718,7 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
       // to reconcile, and above all no scheduler to start. The skills-update coordinator above is
       // a separate feature and starts either way.
       if (!automationsEnabled() || trialMode()) return;
-      void Promise.all(all.map(async (project) => {
+      void Promise.allSettled(all.map(async (project) => {
         await registerAutomationProject(project.id, project.root);
         const automationStore = automationCoordinator.store(project.id, project.root);
         const runStore = project.id === (deps.bootProjectId ?? 'default')
@@ -11706,7 +11726,15 @@ export function startServer(deps: ServerDeps, port: number): ServerType & { shut
           : sharedContexts.peek(project.id)?.store;
         if (automationStore && runStore) reconcileAutomationReceipts(automationStore, runStore);
         if (automationStore) rebaselineIdleAutomations(automationStore, (automationId, revision) => workspaceEvents.emit('automation-change', { project: project.id, automationId, revision }));
-      })).then(() => { if (!shutdownPromise) automationScheduler.start(); }).catch(() => undefined);
+      })).then((results) => {
+        // One project's boot failure must not silence the scheduler for every project: the
+        // failed project re-registers on the first reschedule that needs it (#2041, #39).
+        for (const result of results) {
+          if (result.status === 'rejected') warnAutomations(`Boot-time automation setup for a project failed: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+        }
+        if (shutdownPromise) return;
+        void automationScheduler.start().catch((error: unknown) => warnAutomations(`The automation scheduler failed to start: ${error instanceof Error ? error.message : String(error)}`));
+      }).catch((error: unknown) => warnAutomations(`Automation boot failed: ${error instanceof Error ? error.message : String(error)}`));
     }).catch(() => undefined);
   });
   server.once('close', () => { for (const cleanup of appCleanups) cleanup(); unsubscribe(); coordinator.stop(); automationScheduler.stop(); diskGuard?.stop(); });

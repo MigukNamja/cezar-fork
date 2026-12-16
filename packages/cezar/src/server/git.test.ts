@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -89,6 +89,40 @@ describe('getRepoInfo — remote discovery', () => {
     const info = await getRepoInfo(dir);
     expect(info).not.toBeNull();
     expect(info?.remote).toBeUndefined();
+  });
+
+  it('keeps a genuinely remote-less repo a verdict under requireRemoteRead', async () => {
+    // The probe succeeded and found no remotes: that is a durable answer, not a failure — the
+    // caller may register the project without a GitHub capability and stop probing it (#39).
+    const info = await getRepoInfo(dir, { requireRemoteRead: true });
+    expect(info).not.toBeNull();
+    expect(info?.remote).toBeUndefined();
+  });
+
+  it('fails a probe whose remote commands fail, instead of inventing a remote-less verdict', async () => {
+    g(dir, 'remote', 'add', 'origin', 'https://github.com/acme/demo.git');
+    const shimDir = mkdtempSync(join(tmpdir(), 'cez-git-shim-'));
+    try {
+      const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+      writeFileSync(join(shimDir, 'git'), `#!/bin/sh\ncase "$1" in remote) exit 2 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`);
+      chmodSync(join(shimDir, 'git'), 0o755);
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${shimDir}:${savedPath ?? ''}`;
+      try {
+        // A failed remote read cannot establish that the remote is gone. With
+        // `requireRemoteRead` the caller gets null and can retry, instead of committing a
+        // github-less handle that silently skips the poll kind for good (#39).
+        expect(await getRepoInfo(dir, { requireRemoteRead: true })).toBeNull();
+        // Without the flag the lenient verdict stands: identity without a remote.
+        const lenient = await getRepoInfo(dir);
+        expect(lenient).toMatchObject({ branch: 'main' });
+        expect(lenient?.remote).toBeUndefined();
+      } finally {
+        process.env.PATH = savedPath;
+      }
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
   });
 
   it('pins the current commit as a full SHA', async () => {
