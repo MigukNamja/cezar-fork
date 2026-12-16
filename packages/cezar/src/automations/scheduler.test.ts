@@ -1182,3 +1182,152 @@ describe('WorkspaceAutomationScheduler — a project the handle map never heard 
     scheduler.stop();
   });
 });
+
+describe('WorkspaceAutomationScheduler — a GitHub capability registration could not resolve (#39)', () => {
+  const T0 = Date.parse('2026-12-16T12:00:00Z');
+
+  /** The incident's shape: a GitHub poll whose handle lost its `github` item, beside a schedule
+   *  item that keeps firing while the poll silently disarms. */
+  async function workspace(options: { pending: boolean; repairOnProbe?: number }) {
+    const { store, definition } = await setup();
+    store.setState(definition.id, (current) => ({ ...current, nextCheckAt: new Date(T0 - 60_000).toISOString() }));
+    store.create({ name: 'Nightly', enabled: true, kind: 'schedule', schedule: { type: 'daily', hour: 4, minute: 0 }, task: { prompt: 'Bump' } }, 'nightly');
+    const poll = vi.fn(async () => ({ candidates: [], truncated: false, pages: 1 }));
+    const launchSchedule = vi.fn(async () => ({ runId: 'nightly-run' }));
+    const repaired = (): ProjectAutomationHandle => ({
+      projectId: 'p', store, timeZone: 'UTC', launchSchedule,
+      github: { owner: 'acme', repo: 'demo', poller: { poll } as never },
+    });
+    const pending = (): ProjectAutomationHandle => ({
+      projectId: 'p', store, timeZone: 'UTC', launchSchedule, githubPending: true,
+    });
+    const handles = new Map<string, ProjectAutomationHandle>([['p', options.pending ? pending() : repaired()]]);
+    let probes = 0;
+    const resolveHandle = vi.fn(async () => {
+      probes += 1;
+      if (options.repairOnProbe !== undefined && probes >= options.repairOnProbe) handles.set('p', repaired());
+    });
+    const scheduler = new WorkspaceAutomationScheduler({
+      coordinator: { refresh: async () => undefined, enabledProjectIds: () => ['p'], store: () => store } as never,
+      handle: (projectId) => handles.get(projectId),
+      resolveHandle,
+    });
+    return { store, definition, scheduler, poll, launchSchedule, resolveHandle, probes: () => probes };
+  }
+
+  it('re-probes a pending handle and arms the GitHub item it disarmed', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const { scheduler, poll, launchSchedule, resolveHandle, probes } = await workspace({ pending: true, repairOnProbe: 2 });
+    try {
+      await scheduler.start();
+      // The first probe still fails: the poll stays skipped — but the workspace now re-checks
+      // instead of waiting out the nightly schedule with the poll silently disarmed.
+      expect(probes()).toBe(1);
+      expect(poll).not.toHaveBeenCalled();
+      // One extra ms: the repaired poll arms at zero delay from inside the recheck's own tick.
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(probes()).toBe(2);
+      expect(poll).toHaveBeenCalledTimes(1);
+      expect(launchSchedule).not.toHaveBeenCalled();
+    } finally {
+      scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('warns once for a poll skipped on a pending probe, and keeps re-checking', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const { store, scheduler, poll, resolveHandle } = await workspace({ pending: true });
+    const warn = vi.fn();
+    // Rebuild with a warn spy: the handle map above already ran one probe per arm.
+    const observed = new WorkspaceAutomationScheduler({
+      coordinator: { refresh: async () => undefined, enabledProjectIds: () => ['p'], store: () => store } as never,
+      warn,
+      handle: () => ({ projectId: 'p', store, timeZone: 'UTC', githubPending: true }),
+      resolveHandle,
+    });
+    try {
+      await observed.start();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toContain('will be retried');
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      // Three rechecks later: still skipped (the probe never succeeds), still one warning.
+      expect(poll).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(observed.hasTimer()).toBe(true);
+    } finally {
+      scheduler.stop();
+      observed.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('warns once for a project with genuinely no GitHub remote, without re-checking', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const { store, scheduler, resolveHandle } = await workspace({ pending: false });
+    const warn = vi.fn();
+    const observed = new WorkspaceAutomationScheduler({
+      coordinator: { refresh: async () => undefined, enabledProjectIds: () => ['p'], store: () => store } as never,
+      warn,
+      // A durable verdict: no `github`, not pending — nothing to repair, nothing to re-probe.
+      handle: () => ({ projectId: 'p', store, timeZone: 'UTC' }),
+      resolveHandle,
+    });
+    try {
+      await observed.start();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toContain('no GitHub remote');
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // The timer waits for the nightly schedule — no recheck churn while nothing is repairable.
+      expect(resolveHandle).not.toHaveBeenCalled();
+      expect(observed.hasTimer()).toBe(true);
+    } finally {
+      scheduler.stop();
+      observed.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rechecks a pending poll even when nothing else is due', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    const { store, definition } = await setup();
+    store.setState(definition.id, (current) => ({ ...current, nextCheckAt: new Date(T0 - 60_000).toISOString() }));
+    const poll = vi.fn(async () => ({ candidates: [], truncated: false, pages: 1 }));
+    const launchSchedule = vi.fn(async () => ({ runId: 'nightly-run' }));
+    const repaired = (): ProjectAutomationHandle => ({
+      projectId: 'p', store, timeZone: 'UTC', launchSchedule,
+      github: { owner: 'acme', repo: 'demo', poller: { poll } as never },
+    });
+    // A GitHub-only project: the poll is the sole item, so no due queue rides along with the
+    // recheck wake — the idle branch must arm it, or the pending poll waits on an unrelated edit.
+    const handles = new Map<string, ProjectAutomationHandle>([['p', {
+      projectId: 'p', store, timeZone: 'UTC', launchSchedule, githubPending: true,
+    }]]);
+    let probes = 0;
+    const scheduler = new WorkspaceAutomationScheduler({
+      coordinator: { refresh: async () => undefined, enabledProjectIds: () => ['p'], store: () => store } as never,
+      handle: (projectId) => handles.get(projectId),
+      resolveHandle: async () => {
+        probes += 1;
+        if (probes >= 2) handles.set('p', repaired());
+      },
+    });
+    try {
+      await scheduler.start();
+      expect(probes).toBe(1);
+      expect(poll).not.toHaveBeenCalled();
+      // One extra ms: the repaired poll arms at zero delay from inside the recheck's own tick.
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(probes).toBe(2);
+      expect(poll).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
+});

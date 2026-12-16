@@ -47,6 +47,10 @@ export interface ProjectAutomationHandle {
     onPullRequestClosed?: (number: number, state: 'merged' | 'closed') => void;
     onPullRequestObserved?: (candidate: GithubCandidate) => void;
   };
+  /** Set when handle registration could not read the project's remote: a failed probe is not
+   *  evidence of a remote-less project, and the scheduler re-probes such a handle instead of
+   *  skipping the GitHub kind for good (#39). */
+  githubPending?: boolean;
   /** `getDriver` re-resolves the project's tracker connection on every poll (it can be added,
    *  removed or reconnected between ticks) rather than being captured once at handle build time. */
   tracker?: { getDriver: () => Promise<TrackerDriver | TrackerFailure>; poller: TrackerPoller };
@@ -403,6 +407,10 @@ function laterCursor(
 
 /** The shortest a failed item is ever pushed out; a poll interval is at least this anyway. */
 const MIN_RETRY_MS = 60_000;
+/** How often a workspace re-reads its state and re-probes pending handles while a repairable
+ *  skip (a pending or missing handle) coexists with due items, so no capability gap survives
+ *  until an operator notices the silence (#39). */
+const RECHECK_INTERVAL_MS = 60_000;
 /** Larger delays overflow Node's timer and become a 1ms wait. */
 const MAX_TIMER_WAIT_MS = 2_147_483_647;
 
@@ -425,6 +433,10 @@ export class WorkspaceAutomationScheduler {
   private readonly retryAfter = new Map<string, number>();
   /** Projects already warned about as unschedulable, so each miss is logged once, not per arm. */
   private readonly unarmed = new Set<string>();
+  /** `projectId:automationId` already warned about as skipped for a missing GitHub capability. */
+  private readonly disarmed = new Set<string>();
+  /** A handle resolution is in flight: the recheck must not pile probes onto a hung one. */
+  private resolvingHandles = false;
   constructor(private readonly options: WorkspaceAutomationSchedulerOptions) {}
 
   async start(): Promise<void> {
@@ -446,16 +458,33 @@ export class WorkspaceAutomationScheduler {
 
   private async resolveMissingHandles(): Promise<void> {
     const { coordinator, handle, resolveHandle } = this.options;
-    if (!resolveHandle) return;
-    await Promise.all(coordinator.enabledProjectIds().map(async (projectId) => {
-      const store = coordinator.store(projectId);
-      if (!store || handle(projectId, store)) return;
-      try {
-        await resolveHandle(projectId);
-      } catch (error) {
-        this.options.warn?.(`Automations for project ${projectId}: resolving its handle failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }));
+    if (!resolveHandle || this.resolvingHandles) return;
+    this.resolvingHandles = true;
+    try {
+      await Promise.all(coordinator.enabledProjectIds().map(async (projectId) => {
+        const store = coordinator.store(projectId);
+        if (!store) return;
+        const current = handle(projectId, store);
+        // A handle present but missing a resolvable GitHub capability is re-probed too: keeping
+        // it as-is is what silently disarmed a whole workspace's poll kind once (#39).
+        if (current && !current.githubPending) return;
+        try {
+          await resolveHandle(projectId);
+        } catch (error) {
+          this.options.warn?.(`Automations for project ${projectId}: resolving its handle failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }));
+    } finally {
+      this.resolvingHandles = false;
+    }
+  }
+
+  /** Re-arm from persisted state and re-probe handles whose capability registration could not
+   *  resolve. Drives the recheck wake a repairable skip arms, so a transient probe failure
+   *  cannot disarm the workspace for good (#39). */
+  private recheck(): void {
+    this.schedule();
+    void this.resolveMissingHandles().finally(() => { if (!this.stopped) this.schedule(); });
   }
 
   stop(): void {
@@ -471,13 +500,17 @@ export class WorkspaceAutomationScheduler {
    * Arm ONE timer for the earliest due item across every project and both kinds: a poll is due
    * at its `nextCheckAt`, a schedule at its `nextRunAt` (computed and persisted on first sight by
    * `ScheduleRunner.dueAt`). A poll whose project has no GitHub remote is skipped — the handle
-   * says so — and a schedule needs no remote at all.
+   * says so — and a schedule needs no remote at all. While a skipped poll is repairable (its
+   * handle's capability is pending, or the handle itself is missing), the timer doubles as a
+   * recheck wake so the gap closes without an operator noticing the silence (#39).
    */
   private schedule(): void {
     if (this.stopped) return;
     const now = this.options.now?.() ?? Date.now();
     const due: Array<{ key: string; at: number; retryAfterMs: number; fire: () => Promise<unknown> }> = [];
     const live = new Set<string>();
+    let repairable = false;
+    let pendingCapability = false;
     for (const projectId of this.options.coordinator.enabledProjectIds()) {
       const store = this.options.coordinator.store(projectId);
       if (!store) continue;
@@ -486,6 +519,7 @@ export class WorkspaceAutomationScheduler {
         // Never a silent skip (#2041): the cockpit still shows these automations as scheduled.
         if (!this.unarmed.has(projectId)) this.options.warn?.(`Automations for project ${projectId} are enabled but cannot be scheduled: no automation handle for the project.`);
         this.unarmed.add(projectId);
+        repairable = true;
         continue;
       }
       this.unarmed.delete(projectId);
@@ -493,7 +527,17 @@ export class WorkspaceAutomationScheduler {
         const key = `${projectId}:${definition.id}`;
         live.add(key);
         if (isGithubAutomation(definition)) {
-          if (!handle.github) continue;
+          if (!handle.github) {
+            // Never a silent skip (#2041, extended by #39): a poll kind without a GitHub
+            // capability is either a registration probe that failed — repairable, re-probed on
+            // the next recheck — or a project that genuinely has no GitHub remote. Warn once
+            // per automation, not per arm.
+            if (!this.disarmed.has(key)) this.options.warn?.(`Automations for project ${projectId}: "${definition.name}" is enabled but its GitHub poll is skipped — ${handle.githubPending ? 'the remote probe did not resolve the project GitHub capability; it will be retried' : 'the project has no GitHub remote'}.`);
+            this.disarmed.add(key);
+            if (handle.githubPending) { repairable = true; pendingCapability = true; }
+            continue;
+          }
+          this.disarmed.delete(key);
           const scheduler = new ProjectAutomationScheduler(handle);
           const at = Date.parse(store.state(definition.id)?.nextCheckAt ?? new Date(now).toISOString());
           const retryAfterMs = Math.max(definition.intervalSeconds * 1_000, MIN_RETRY_MS);
@@ -519,16 +563,44 @@ export class WorkspaceAutomationScheduler {
       }
     }
     for (const key of this.retryAfter.keys()) if (!live.has(key)) this.retryAfter.delete(key);
-    if (!due.length) return;
+    for (const key of this.disarmed.keys()) if (!live.has(key)) this.disarmed.delete(key);
+    if (!due.length) {
+      // An idle workspace is disarmed on purpose — unless a pending capability is the only gap:
+      // a poll that could not resolve its remote must not wait on some unrelated edit to trigger
+      // the next reschedule. A missing handle (#2041) stays unarmed: its retries hang off
+      // reschedule triggers, not a timer of its own.
+      if (pendingCapability) {
+        const generation = this.scheduleGeneration;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          if (generation !== this.scheduleGeneration) return;
+          this.recheck();
+        }, RECHECK_INTERVAL_MS);
+        return;
+      }
+      if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+      return;
+    }
     due.sort((a, b) => a.at - b.at);
     const next = due[0]!;
-    const wait = Math.max(0, next.at - now);
+    // A repairable skip must not wait out the whole queue: re-check in a minute so a transient
+    // failure repairs itself instead of disarming the poll kind for good (#39). The recheck
+    // only fires before the earliest due item; when one is already due the item fires instead.
+    const recheckAt = repairable ? now + RECHECK_INTERVAL_MS : Infinity;
+    const armAt = Math.min(next.at, recheckAt);
+    const isRecheck = recheckAt < next.at;
+    const wait = Math.max(0, armAt - now);
     // A check armed under an older generation may finish but never re-arm (#1736): its
     // `definition` is the superseded revision, and a second chain would escape `reschedule()`.
     const generation = this.scheduleGeneration;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = undefined;
+      if (isRecheck) {
+        this.recheck();
+        return;
+      }
       if (wait > MAX_TIMER_WAIT_MS) {
         // This is only an intermediate wake. Re-read due times and retry floors;
         // invoking fire here could consume an occurrence before its real due date.

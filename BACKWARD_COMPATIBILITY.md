@@ -1101,3 +1101,19 @@ behaviour had to be chosen, not new features.
   `publicSessionId` — then step session ids are projected instead of leaked. The fork's own additions
   to that route survive the sync: `model` stays in the body schema and a settled run still answers
   409 `this run has ended — pick the model when you continue it` (#21).
+
+## Automations — a failed GitHub capability probe re-arms instead of disarming for good (fork #39), 2026-12-16
+
+- **Additive; no CLI, HTTP-contract or state-file change.** A project whose GitHub remote probe
+  fails at registration no longer commits a permanently github-less automation handle: the handle
+  is marked pending in memory (`ProjectAutomationHandle.githubPending`, never persisted), the
+  scheduler re-probes it on a 60 s recheck wake and arms the GitHub poll the moment the probe
+  succeeds. The wake arms only while a repairable gap exists — a pending capability, or a missing
+  handle while something else is due — and once every handle is resolved it returns to
+  schedule-only, so `vi.getTimerCount()` stays at one (#1340's pin).
+  A GitHub poll skipped because a capability is missing now warns once per automation instead of
+  being silent forever (#2041's "never a silent skip", extended to capabilities); a project that
+  genuinely has no GitHub remote warns once and stays disarmed without re-probing. Boot-time
+  automation setup is per-project `allSettled`: one project's failure warns and no longer silences
+  `automationScheduler.start()` for every project. `GET /automations`'s `scheduler.state` field is
+  unchanged (presence-based, `idle | scheduled`).
