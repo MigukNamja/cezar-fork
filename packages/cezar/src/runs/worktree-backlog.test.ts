@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -119,6 +119,22 @@ describe('sweepWorktreeBacklog', () => {
     const fresh = await sweepWorktreeBacklog(repo, store, { ...base, slimIdleMs: 60 * 60_000 });
     expect(fresh.slimmed).toEqual([]);
     expect(existsSync(join(review.worktreePath!, 'coverage'))).toBe(true);
+  });
+
+  it('a slim note does not restart the removal grace clock', async () => {
+    const review = await seed('review', { commit: true });
+    mkdirSync(join(review.worktreePath!, 'dist'), { recursive: true });
+    writeFileSync(join(review.worktreePath!, 'dist/app.js'), 'x');
+    // The event log's mtime is the grace clock's truest stamp: pin it to the past, then slim.
+    store.appendEvent(review.id, { type: 'note', message: 'settled' });
+    const log = join(repo, '.ai/cezar/runs', `${review.id}.ndjson`);
+    const past = new Date(Date.now() - 48 * 60 * 60_000);
+    utimesSync(log, past, past);
+    const before = store.eventsMtimeMs(review.id);
+    const result = await sweepWorktreeBacklog(repo, store, base);
+    expect(result.slimmed).toEqual([{ runId: review.id, removed: ['dist'] }]);
+    // The slim note is cezar's bookkeeping, not the task's activity: the grace clock must not move.
+    expect(store.eventsMtimeMs(review.id)).toBe(before);
   });
 });
 

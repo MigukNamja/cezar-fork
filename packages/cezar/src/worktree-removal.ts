@@ -31,6 +31,8 @@ const REGENERABLE_FILES: readonly RegExp[] = [
   /^\.DS_Store$/, /^Thumbs\.db$/, /\.tsbuildinfo$/, /^\.eslintcache$/, /^\.stylelintcache$/, /\.py[co]$/,
   /^\.metadata_never_index$/, /^(npm|yarn|pnpm)-(debug|error)\.log/, /^next-env\.d\.ts$/, /^\.coverage$/,
   /^\.zanity-release-check$/, // zanity release-check marker (.sandcastle/): tool state, not user work
+  /^verify-local-.*\.log$/, // zanity verify-local gate log (.sandcastle/logs/): a re-run regenerates it
+  /^tmp-sem\.log$/, // zanity semantic-check log: a re-run regenerates it
 ];
 
 /** A team skill cezar copied into the tree (`skills-remote.ts` `materializeSkillDir`). */
@@ -44,6 +46,23 @@ function isCezarTaskSkillIgnore(abs: string): boolean {
     const st = lstatSync(abs);
     if (!st.isFile() || st.size === 0 || st.size > 4096) return false;
     return readFileSync(abs, 'utf8').startsWith(TASK_SKILL_IGNORE_MARK);
+  } catch {
+    return false;
+  }
+}
+
+/** A pi agent definition a skill scaffolds into the tree (`.pi/agents/researcher.md` for the
+ *  /research skill): markdown whose YAML frontmatter names the agent. Ignored local scaffolding,
+ *  not the user's work — but only a frontmatter-named agent is exempt; a plain note is kept (#2215). */
+function isGeneratedAgentDefinition(abs: string): boolean {
+  try {
+    const st = lstatSync(abs);
+    if (!st.isFile() || st.size === 0 || st.size > 65_536) return false;
+    const text = readFileSync(abs, 'utf8');
+    if (!text.startsWith('---')) return false;
+    const close = text.indexOf('\n---', 3);
+    if (close < 0) return false;
+    return /^name:\s*\S/m.test(text.slice(3, close));
   } catch {
     return false;
   }
@@ -174,6 +193,7 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
     if (identicalInRepoRoot(repoRoot, worktreePath, rel)) return;
     const base = rel.slice(rel.lastIndexOf('/') + 1);
     if (base === '.gitignore' && isCezarTaskSkillIgnore(abs)) return;
+    if (base.endsWith('.md') && isGeneratedAgentDefinition(abs)) return;
     out.push(rel);
   };
   for (const raw of listed.stdout.split('\0')) {
