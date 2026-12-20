@@ -6,6 +6,7 @@ import { execFile } from './core/process-launch.ts';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isSafeGitRef } from './git-refs.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skills-remote.ts';
 import { holderOf, worktreeHolders, type WorktreeHolder } from './worktree-in-use.ts';
 
 /** Regenerable output directories — builds, caches, test reports, browser caches. Slimming a kept
@@ -17,6 +18,9 @@ export const REGENERABLE_OUTPUT_DIRS: ReadonlySet<string> = new Set([
   '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', 'target',
   'ms-playwright', '.playwright',
   '.build', 'DerivedData', // SwiftPM and Xcode (#842)
+  '.scratch', // throwaway agent probes (AGENTS.md): a probe never justifies keeping a tree
+  'tmp', // gitignored scratch (gate logs, measure DBs, drafts): the branch carries the work
+  '.repowise', // analysis caches (.pkl/.json): a re-run regenerates them
 ]);
 
 /** Installed dependencies: regenerable by an install, but slimmed only when a re-clone is cheap. */
@@ -26,10 +30,43 @@ export const DEPENDENCY_DIRS: ReadonlySet<string> = new Set(['node_modules', '.v
 const REGENERABLE_FILES: readonly RegExp[] = [
   /^\.DS_Store$/, /^Thumbs\.db$/, /\.tsbuildinfo$/, /^\.eslintcache$/, /^\.stylelintcache$/, /\.py[co]$/,
   /^\.metadata_never_index$/, /^(npm|yarn|pnpm)-(debug|error)\.log/, /^next-env\.d\.ts$/, /^\.coverage$/,
+  /^\.zanity-release-check$/, // zanity release-check marker (.sandcastle/): tool state, not user work
+  /^verify-local-.*\.log$/, // zanity verify-local gate log (.sandcastle/logs/): a re-run regenerates it
+  /^tmp-sem\.log$/, // zanity semantic-check log: a re-run regenerates it
 ];
 
 /** A team skill cezar copied into the tree (`skills-remote.ts` `materializeSkillDir`). */
 const MATERIALIZED_SKILL_MARK = '.cezar-skill';
+
+/** cezar's machine-generated task-skill .gitignore (`skills-provision.ts` `ignoreProvisioned`):
+ *  scaffolding cezar wrote to keep installed skills out of git. Marked, so never the user's work —
+ *  but only the marked file is exempt; a hand-written .gitignore there is still kept (#2215). */
+function isCezarTaskSkillIgnore(abs: string): boolean {
+  try {
+    const st = lstatSync(abs);
+    if (!st.isFile() || st.size === 0 || st.size > 4096) return false;
+    return readFileSync(abs, 'utf8').startsWith(TASK_SKILL_IGNORE_MARK);
+  } catch {
+    return false;
+  }
+}
+
+/** A pi agent definition a skill scaffolds into the tree (`.pi/agents/researcher.md` for the
+ *  /research skill): markdown whose YAML frontmatter names the agent. Ignored local scaffolding,
+ *  not the user's work — but only a frontmatter-named agent is exempt; a plain note is kept (#2215). */
+function isGeneratedAgentDefinition(abs: string): boolean {
+  try {
+    const st = lstatSync(abs);
+    if (!st.isFile() || st.size === 0 || st.size > 65_536) return false;
+    const text = readFileSync(abs, 'utf8');
+    if (!text.startsWith('---')) return false;
+    const close = text.indexOf('\n---', 3);
+    if (close < 0) return false;
+    return /^name:\s*\S/m.test(text.slice(3, close));
+  } catch {
+    return false;
+  }
+}
 
 /** Is this repo-relative path (POSIX) regenerable by name alone? */
 export function isRegenerablePath(rel: string): boolean {
@@ -154,6 +191,9 @@ export async function ignoredUserFiles(worktreePath: string, repoRoot: string): 
       return;
     }
     if (identicalInRepoRoot(repoRoot, worktreePath, rel)) return;
+    const base = rel.slice(rel.lastIndexOf('/') + 1);
+    if (base === '.gitignore' && isCezarTaskSkillIgnore(abs)) return;
+    if (base.endsWith('.md') && isGeneratedAgentDefinition(abs)) return;
     out.push(rel);
   };
   for (const raw of listed.stdout.split('\0')) {

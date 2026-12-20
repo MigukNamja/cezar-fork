@@ -25,10 +25,22 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
      `autoResumeAt` or `monitoringWakeAt`. Also not live (`RunManager.isActive`: queued, starting,
      or an open or parked session) and not used by a running process (`worktreesInUse`).
    - Last activity: `lastActivityAt` is the latest of the record's stamps and the event log's mtime
-     (`RunStore.eventsMtimeMs`).
+     (`RunStore.eventsMtimeMs`). Notes cezar writes about a tree — a kept reason, slimmed output — go
+     through `appendCezarNote`, which restores the event log's mtime, so they are bookkeeping, not task
+     activity, and do not restart the removal grace clock; a slim pass whose note moved the clock froze
+     trees past their grace.
    - Same reclaim as #483: the directory goes, the branch stays, `worktreeReclaimedAt` is stamped,
      and Continue restores the tree (`rematerializeReclaimedWorktree`). A tree with uncommitted
      work is never reclaimed (#2215).
+   - Whether a gitignored file is the user's work is `ignoredUserFiles`' call (`worktree-removal.ts`):
+     regenerable output (`REGENERABLE_OUTPUT_DIRS` — build and cache dirs, `.scratch` probes, `tmp/`
+     scratch, `.repowise` caches), installed dependencies and machine noise are not work and get
+     slimmed, and cezar's own marked task-skill `.gitignore` (`TASK_SKILL_IGNORE_MARK`) is scaffolding
+     it wrote, not work. zanity's gate and semantic logs (`verify-local-*.log`, `tmp-sem.log`) are re-run
+     output, and a pi agent definition a skill scaffolds (`.pi/agents/*.md` whose YAML frontmatter names
+     the agent) is scaffolding too — but that exemption reads the file, so only a frontmatter-named agent
+     is exempt, never a plain note a user keeps there (#2215). Every other ignored file is kept — a
+     hand-written file is never discarded on uncertainty (#2215).
    - Runs at boot, after terminal transitions (`scheduleRetention`), hourly
      (`RETENTION_SWEEP_MS`), and on "Reclaim now". All go through `enforceWorktreeRetention`
      (landed since #2657, then count, then age, then archived).

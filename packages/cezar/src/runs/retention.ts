@@ -382,11 +382,12 @@ function flagKept(store: RetentionStore, run: RunRecord, verdict: WorktreeRemova
   const reason: WorktreeKeptReason = content.every((r) => r === 'unpushed') ? 'unpushed' : 'uncommitted';
   if (run.worktreeKeptReason === reason) return;
   store.updateRun(run.id, { worktreeKeptReason: reason });
-  appendKeptNote(store, run, `${KEPT_NOTE[reason]} (${describeKeep(verdict)})`);
+  appendCezarNote(store, run, `${KEPT_NOTE[reason]} (${describeKeep(verdict)})`);
 }
 
-/** The kept note is cezar's, not the task's activity: it must not restart the removal grace clock. */
-function appendKeptNote(store: RetentionStore, run: RunRecord, message: string): void {
+/** A note cezar writes about a tree — a kept reason, slimmed output — is not the task's activity:
+ *  it must not restart the removal grace clock (the event-log mtime `lastActivityAt` reads). */
+function appendCezarNote(store: RetentionStore, run: RunRecord, message: string): void {
   const before = store.eventsMtimeMs?.(run.id) ?? Date.parse(lastActivityAt(run));
   store.appendEvent?.(run.id, { type: 'note', message });
   if (Number.isFinite(before)) store.setEventsMtimeMs?.(run.id, before);
@@ -591,7 +592,7 @@ export async function reclaimLandedWorktrees(
       if (verdict.safe) { ids.push(run.id); continue; }
       if (!ended || !verdict.reason || run.worktreeKeptReason === verdict.reason) continue;
       store.updateRun(run.id, { worktreeKeptReason: verdict.reason });
-      appendKeptNote(store, run, KEPT_NOTE[verdict.reason]);
+      appendCezarNote(store, run, KEPT_NOTE[verdict.reason]);
     }
     if (ids.length === 0) return [];
     const reclaimed = await reclaimRunWorktrees(repoRoot, store, ids, (run) => landedCandidate(run, opts.isLive), opts);
@@ -930,7 +931,7 @@ async function slimSettledWorktrees(store: RetentionStore, opts: BacklogSweepOpt
       const removed = await slim(run.worktreePath, { canRecloneNodeModules: opts.canRecloneNodeModules }).catch(() => [] as string[]);
       if (removed.length > 0) {
         out.push({ runId: run.id, removed });
-        store.appendEvent?.(run.id, { type: 'note', message: `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it` });
+        appendCezarNote(store, run, `worktree slimmed: removed regenerable ignored output (${removed.join(', ')}) — a rebuild restores it`);
       }
       slimmedAt.set(run.id, activity(run));
     } finally {

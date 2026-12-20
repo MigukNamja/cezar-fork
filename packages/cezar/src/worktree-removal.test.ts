@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree } from './git-worktree.ts';
 import { SLIM_DIR_NAMES } from './runs/worktree-slim.ts';
 import { resetWorktreeHoldersMemo, worktreeInUse } from './worktree-in-use.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skills-remote.ts';
 import { isRegenerablePath, REGENERABLE_OUTPUT_DIRS, worktreeHoldsUserWork, worktreeRemovalVerdict } from './worktree-removal.ts';
 
 // Safety audit 676767d5: the one "may this tree go?" answer every automatic removal asks.
@@ -72,6 +73,38 @@ describe('worktreeRemovalVerdict', () => {
     const notes = await verdict(wt.path, wt.branch);
     expect(notes.reasons).toEqual(['ignored-user-files']);
     expect(notes.details[0]).toContain('notes/plan.md');
+  });
+
+  it('exempts cezar\'s marked task-skill .gitignore but keeps a hand-written one', async () => {
+    const wt = await tree();
+    mkdirSync(join(wt.path, '.agents/skills'), { recursive: true });
+    // cezar's own scaffolding (skills-provision ignoreProvisioned): marked and self-ignoring.
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), `${TASK_SKILL_IGNORE_MARK}\n/.gitignore\n`);
+    expect((await verdict(wt.path, wt.branch)).remove).toBe(true);
+    // A hand-written .gitignore in the same spot is the user's: kept, never discarded on uncertainty.
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), `# my rules\n/.gitignore\n`);
+    const kept = await verdict(wt.path, wt.branch);
+    expect(kept.reasons).toEqual(['ignored-user-files']);
+    expect(kept.details[0]).toContain('.agents/skills/.gitignore');
+  });
+
+  it('exempts the scaffolding skills leave ignored (zanity logs, agent definitions) but keeps a user note', async () => {
+    const wt = await tree();
+    mkdirSync(join(repo, '.git/info'), { recursive: true });
+    // Append, do not overwrite: createWorktree already added /.metadata_never_index here, and
+    // clobbering it would leave that marker untracked and keep the tree.
+    appendFileSync(join(repo, '.git/info/exclude'), '.sandcastle/logs/\n.pi/agents/\ntmp-sem.log\n');
+    mkdirSync(join(wt.path, '.sandcastle/logs'), { recursive: true });
+    writeFileSync(join(wt.path, '.sandcastle/logs/verify-local-3f9a2b.log.host-0.log'), 'gate output\n');
+    writeFileSync(join(wt.path, 'tmp-sem.log'), 'semantic output\n');
+    mkdirSync(join(wt.path, '.pi/agents'), { recursive: true });
+    writeFileSync(join(wt.path, '.pi/agents/researcher.md'), '---\nname: researcher\ndescription: x\ntools: read\n---\n\nbody\n');
+    expect((await verdict(wt.path, wt.branch)).remove).toBe(true);
+    // A note a user wrote in the same ignored spot is theirs: kept, never discarded on uncertainty.
+    writeFileSync(join(wt.path, '.pi/agents/notes.md'), 'my notes\n');
+    const kept = await verdict(wt.path, wt.branch);
+    expect(kept.reasons).toEqual(['ignored-user-files']);
+    expect(kept.details[0]).toContain('.pi/agents/notes.md');
   });
 
   it('keeps a tree with a stash made on its branch (the stash list is repo-wide)', async () => {
@@ -162,6 +195,29 @@ describe('the regenerable allowlist', () => {
     expect(isRegenerablePath('.env')).toBe(false);
     expect(isRegenerablePath('.env.local')).toBe(false);
     expect(isRegenerablePath('notes/todo.md')).toBe(false);
+  });
+  it('treats throwaway .scratch probes as regenerable, not user files', () => {
+    expect(REGENERABLE_OUTPUT_DIRS.has('.scratch')).toBe(true);
+    expect(isRegenerablePath('.scratch/probe/filt.mjs')).toBe(true);
+    expect(isRegenerablePath('src/.scratch/keep.ts')).toBe(true);
+  });
+  it('treats gitignored scratch (tmp/) and analysis caches as regenerable, and the zanity marker too', () => {
+    expect(REGENERABLE_OUTPUT_DIRS.has('tmp')).toBe(true);
+    expect(REGENERABLE_OUTPUT_DIRS.has('.repowise')).toBe(true);
+    expect(isRegenerablePath('tmp/gate-scratch.log')).toBe(true);
+    expect(isRegenerablePath('tmp/zanity-measure/deterministic.db')).toBe(true);
+    expect(isRegenerablePath('.repowise/change_health/parse_cache.pkl')).toBe(true);
+    expect(isRegenerablePath('.sandcastle/.zanity-release-check')).toBe(true);
+    expect(isRegenerablePath('tmp/notes.md')).toBe(true);
+  });
+  it('treats zanity gate and semantic logs as regenerable, not user files', () => {
+    expect(isRegenerablePath('.sandcastle/logs/verify-local-3f9a2b.log.host-0.log')).toBe(true);
+    expect(isRegenerablePath('.sandcastle/logs/verify-local-3f9a2b.log.comment-gate-12.log')).toBe(true);
+    expect(isRegenerablePath('tmp-sem.log')).toBe(true);
+    // The pattern is zanity's log, not any .log or note a user keeps.
+    expect(isRegenerablePath('.sandcastle/logs/user-note.txt')).toBe(false);
+    expect(isRegenerablePath('tmp-sem.log.bak')).toBe(false);
+    expect(isRegenerablePath('semantic.log')).toBe(false);
   });
 });
 
