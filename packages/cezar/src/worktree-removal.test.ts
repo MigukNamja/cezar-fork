@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWorktree } from './git-worktree.ts';
 import { SLIM_DIR_NAMES } from './runs/worktree-slim.ts';
 import { resetWorktreeHoldersMemo, worktreeInUse } from './worktree-in-use.ts';
+import { TASK_SKILL_IGNORE_MARK } from './skills-remote.ts';
 import { isRegenerablePath, REGENERABLE_OUTPUT_DIRS, worktreeHoldsUserWork, worktreeRemovalVerdict } from './worktree-removal.ts';
 
 // Safety audit 676767d5: the one "may this tree go?" answer every automatic removal asks.
@@ -72,6 +73,19 @@ describe('worktreeRemovalVerdict', () => {
     const notes = await verdict(wt.path, wt.branch);
     expect(notes.reasons).toEqual(['ignored-user-files']);
     expect(notes.details[0]).toContain('notes/plan.md');
+  });
+
+  it('exempts cezar\'s marked task-skill .gitignore but keeps a hand-written one', async () => {
+    const wt = await tree();
+    mkdirSync(join(wt.path, '.agents/skills'), { recursive: true });
+    // cezar's own scaffolding (skills-provision ignoreProvisioned): marked and self-ignoring.
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), `${TASK_SKILL_IGNORE_MARK}\n/.gitignore\n`);
+    expect((await verdict(wt.path, wt.branch)).remove).toBe(true);
+    // A hand-written .gitignore in the same spot is the user's: kept, never discarded on uncertainty.
+    writeFileSync(join(wt.path, '.agents/skills/.gitignore'), `# my rules\n/.gitignore\n`);
+    const kept = await verdict(wt.path, wt.branch);
+    expect(kept.reasons).toEqual(['ignored-user-files']);
+    expect(kept.details[0]).toContain('.agents/skills/.gitignore');
   });
 
   it('keeps a tree with a stash made on its branch (the stash list is repo-wide)', async () => {
@@ -167,6 +181,15 @@ describe('the regenerable allowlist', () => {
     expect(REGENERABLE_OUTPUT_DIRS.has('.scratch')).toBe(true);
     expect(isRegenerablePath('.scratch/probe/filt.mjs')).toBe(true);
     expect(isRegenerablePath('src/.scratch/keep.ts')).toBe(true);
+  });
+  it('treats gitignored scratch (tmp/) and analysis caches as regenerable, and the zanity marker too', () => {
+    expect(REGENERABLE_OUTPUT_DIRS.has('tmp')).toBe(true);
+    expect(REGENERABLE_OUTPUT_DIRS.has('.repowise')).toBe(true);
+    expect(isRegenerablePath('tmp/gate-scratch.log')).toBe(true);
+    expect(isRegenerablePath('tmp/zanity-measure/deterministic.db')).toBe(true);
+    expect(isRegenerablePath('.repowise/change_health/parse_cache.pkl')).toBe(true);
+    expect(isRegenerablePath('.sandcastle/.zanity-release-check')).toBe(true);
+    expect(isRegenerablePath('tmp/notes.md')).toBe(true);
   });
 });
 

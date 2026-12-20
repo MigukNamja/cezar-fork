@@ -29,6 +29,12 @@ Customer report: `<project>/.ai/cezar/worktrees` grew to 17 GB on a VPS while th
    - Same reclaim as #483: the directory goes, the branch stays, `worktreeReclaimedAt` is stamped,
      and Continue restores the tree (`rematerializeReclaimedWorktree`). A tree with uncommitted
      work is never reclaimed (#2215).
+   - Whether a gitignored file is the user's work is `ignoredUserFiles`' call (`worktree-removal.ts`):
+     regenerable output (`REGENERABLE_OUTPUT_DIRS` — build and cache dirs, `.scratch` probes, `tmp/`
+     scratch, `.repowise` caches), installed dependencies and machine noise are not work and get
+     slimmed, and cezar's own marked task-skill `.gitignore` (`TASK_SKILL_IGNORE_MARK`) is scaffolding
+     it wrote, not work. Every other ignored file is kept — a hand-written file is never discarded on
+     uncertainty (#2215).
    - Runs at boot, after terminal transitions (`scheduleRetention`), hourly
      (`RETENTION_SWEEP_MS`), and on "Reclaim now". All go through `enforceWorktreeRetention`
      (landed since #2657, then count, then age, then archived).
