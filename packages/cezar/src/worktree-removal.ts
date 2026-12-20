@@ -17,6 +17,7 @@ export const REGENERABLE_OUTPUT_DIRS: ReadonlySet<string> = new Set([
   '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.gradle', 'target',
   'ms-playwright', '.playwright',
   '.build', 'DerivedData', // SwiftPM and Xcode (#842)
+  '.scratch', // throwaway agent probes (AGENTS.md): a probe never justifies keeping a tree
 ]);
 
 /** Installed dependencies: regenerable by an install, but slimmed only when a re-clone is cheap. */

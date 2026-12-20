@@ -163,6 +163,11 @@ describe('the regenerable allowlist', () => {
     expect(isRegenerablePath('.env.local')).toBe(false);
     expect(isRegenerablePath('notes/todo.md')).toBe(false);
   });
+  it('treats throwaway .scratch probes as regenerable, not user files', () => {
+    expect(REGENERABLE_OUTPUT_DIRS.has('.scratch')).toBe(true);
+    expect(isRegenerablePath('.scratch/probe/filt.mjs')).toBe(true);
+    expect(isRegenerablePath('src/.scratch/keep.ts')).toBe(true);
+  });
 });
 
 describe('worktree-in-use', () => {
