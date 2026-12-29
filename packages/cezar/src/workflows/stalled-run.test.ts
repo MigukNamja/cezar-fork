@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentRunResult, AgentRunSpec } from '../core/agent-runner.ts';
+import type { AgentEvent, AgentRunResult, AgentRunSpec, SessionOptions } from '../core/agent-runner.ts';
+import type { UiEvent } from '../core/ui-events.ts';
 import { RunStore } from '../runs/store.ts';
 import { heavySlotsDir } from '../workspace/heavy-slots.ts';
 import { RunManager } from './run.ts';
@@ -15,6 +16,8 @@ const GIT_ID = ['-c', 'user.name=test', '-c', 'user.email=test@local'];
 // Sessions that stay busy until the test ends them — a silent agent, as on live run 78b662fd.
 const agent = vi.hoisted(() => ({
   specs: [] as AgentRunSpec[],
+  onEvents: [] as Array<(event: AgentEvent) => void>,
+  uiEvents: [] as Array<(event: UiEvent) => void>,
   ends: [] as Array<() => void>,
   oneShot: false,
 }));
@@ -29,8 +32,10 @@ vi.mock('../core/runner-factory.ts', () => ({
   createRunner: () => ({
     backend: 'claude' as const,
     run: async () => ({ text: '', toolCalls: [], tokensUsed: 0 }),
-    startSession: (spec: AgentRunSpec) => {
+    startSession: (spec: AgentRunSpec, onEvent?: (event: AgentEvent) => void, opts?: SessionOptions) => {
       agent.specs.push(spec);
+      if (onEvent) agent.onEvents.push(onEvent);
+      if (opts?.onUiEvent) agent.uiEvents.push(opts.onUiEvent);
       let open = true;
       let finish!: (result: AgentRunResult) => void;
       const result = new Promise<AgentRunResult>((resolve) => { finish = resolve; });
@@ -60,6 +65,8 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
 
   beforeEach(async () => {
     agent.specs.length = 0;
+    agent.onEvents.length = 0;
+    agent.uiEvents.length = 0;
     agent.ends.length = 0;
     agent.oneShot = false;
     repoRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cez-stalled-run-')));
@@ -175,6 +182,41 @@ describe('a running task that goes silent (live run 78b662fd)', () => {
     manager!.checkStalls(t0 + 60 * MIN);
     expect(store.getRun(runId)?.stalledAt).toBeUndefined();
     expect(agent.specs).toHaveLength(1);
+  });
+
+  it('keeps a run alive while its open tool call keeps reporting progress', async () => {
+    // The bug-hunter hunt (live runs cf4d64f6/3cd1d8cc): one subagent dispatch sweeps the repo
+    // for hours. The v1 channel stays quiet through it; the child's progress frames are the
+    // only live signal the delegation is working, and they must reset the silence clock.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const t0 = Date.parse('2026-12-28T05:16:47Z');
+    vi.setSystemTime(t0);
+    try {
+      const runId = await busyRun();
+      agent.onEvents[0]!({ type: 'tool-call', id: 'hunt-1', tool: 'subagent', input: {} });
+      const progress = (minutes: number): void => {
+        vi.setSystemTime(t0 + minutes * MIN);
+        agent.uiEvents[0]!({
+          type: 'item.updated',
+          item: { kind: 'tool', id: 'hunt-1', name: 'subagent', toolKind: 'task', title: 'Dispatched subagent', status: 'running', output: `sweeping… (${minutes}m)` },
+        });
+      };
+      progress(20);
+      progress(40);
+      progress(59);
+      // The engine's 60s cadence, compressed: the first check arms eligibility at launch, so
+      // without the progress reset the open-tool window (6 × 10m) would fire here and restart.
+      for (let m = 0; m <= 61; m++) manager!.checkStalls(t0 + m * MIN);
+      expect(store.getRun(runId)?.stalledAt).toBeUndefined();
+      expect(agent.specs).toHaveLength(1);
+      // The frames stop: the window resumes and the watchdog still catches a hung delegation.
+      for (let m = 62; m <= 125; m++) manager!.checkStalls(t0 + m * MIN);
+      await expect.poll(() => agent.specs.length, { timeout: 15_000 }).toBe(2);
+      expect(store.getRun(runId)?.stalledAt).toBeDefined();
+      expect(lifecycle(runId).some((m) => m.startsWith('stalled: no agent output for 60m'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('checks a parent whose only children wait on a human, but not one with a progressing child', async () => {
