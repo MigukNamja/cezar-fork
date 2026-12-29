@@ -317,10 +317,12 @@ import { laterInstructions, resumeWithContext } from './resume-prompt.ts';
 import {
   isStalled,
   noteAgentOutput,
+  OPEN_TOOL_STALL_FACTOR,
   STALL_CHECK_INTERVAL_MS,
   STALL_RESUME_PROMPT,
   stalledNeedsYouNote,
   stalledNote,
+  WORK_BEARING_UI_EVENTS,
   type AgentOutputTracker,
 } from './stall-watchdog.ts';
 import { heavySlotWaiterTaskIds } from '../workspace/heavy-slots.ts';
@@ -11164,6 +11166,10 @@ export class RunManager {
    * so the cockpit shows attention and the run releases its workspace slot. */
   private handleRunnerUiEvent(runId: string, state: ActiveRun, sink: UiEventSink, event: UiEvent): void {
     if (state.cancelled || (this.active.has(runId) && this.active.get(runId) !== state)) return;
+    // A tool's progress frames are agent output too: the v1 channel stays quiet through a
+    // whole tool call, and these frames are the only live signal a long delegation is still
+    // working. Without them a multi-hour subagent hunt looks silent and gets restarted.
+    if (WORK_BEARING_UI_EVENTS.has(event.type)) state.lastOutputAt = Date.now();
     this.recordUsageUiEvent(runId, state, event);
     if (event.type === 'session.started') state.sessionBackend = event.backend;
     if (!state.skillMissingReported && isUnknownSkillFailure(event)) {
@@ -12681,8 +12687,10 @@ export class RunManager {
       }, limitMs, now);
       if (!stalled) continue;
       state.stallEligibleSince = undefined;
-      if (run.stalledAt === undefined && this.restartStalled(runId, run, minutes)) continue;
-      this.parkStalled(runId, state, minutes);
+      // The note names the window that actually elapsed: an open tool call gets six of them.
+      const effectiveMinutes = (state.openToolCalls?.size ?? 0) > 0 ? minutes * OPEN_TOOL_STALL_FACTOR : minutes;
+      if (run.stalledAt === undefined && this.restartStalled(runId, run, effectiveMinutes)) continue;
+      this.parkStalled(runId, state, effectiveMinutes);
     }
   }
 

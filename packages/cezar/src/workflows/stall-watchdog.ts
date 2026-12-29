@@ -1,4 +1,5 @@
 import type { AgentEvent } from '../core/agent-runner.ts';
+import type { UiEventType } from '../core/ui-events.ts';
 
 /**
  * The stall watchdog's pure half: what counts as agent output, and when silence means stuck.
@@ -8,6 +9,27 @@ import type { AgentEvent } from '../core/agent-runner.ts';
 
 /** A tool call still open (a long build, test or silent command) is the agent working: it gets this many windows. */
 export const OPEN_TOOL_STALL_FACTOR = 6;
+
+/**
+ * Runner UI events that mean the session did work: a tool's progress frames (a subagent's
+ * partial output, a streamed command's output) and turn markers. The v1 channel stays quiet
+ * through a whole tool call, so these frames are the only live signal a long delegation is
+ * still working — they reset the silence clock too (live runs cf4d64f6/3cd1d8cc: a bug-hunt
+ * subagent dispatching a multi-hour sweep was judged silent and restarted). They are
+ * event-driven, never periodic: a hung child emits none, and the open-tool window still
+ * catches it. Usage, session and permission events are excluded — they are state or asks,
+ * not work, and an ask parks the run anyway.
+ */
+export const WORK_BEARING_UI_EVENTS: ReadonlySet<UiEventType> = new Set<UiEventType>([
+  'item.started',
+  'item.delta',
+  'item.updated',
+  'item.completed',
+  'turn.started',
+  'turn.completed',
+  'plan.updated',
+]);
+
 /** How often the engine looks. Coarse on purpose: the window is minutes, and a scan is cheap. */
 export const STALL_CHECK_INTERVAL_MS = 60_000;
 
