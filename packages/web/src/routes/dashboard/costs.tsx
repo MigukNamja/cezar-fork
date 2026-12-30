@@ -437,6 +437,16 @@ function CostTaskPage({
   const currentPartial = query.data?.coverage.projects.some((p) => p.state !== 'complete')
   const coverageChanged = JSON.stringify(data?.coverage) !== JSON.stringify(query.data?.coverage)
   const validProject = !projectId || snapshot.projects.some((p) => p.projectId === projectId)
+  const shownCostUsd = data
+    ? data.tasks.rows.reduce((sum, row) => sum + (row.costUsd ?? 0), 0)
+    : 0
+  // `totals` ignores the projectId filter, so a project sheet reconciles against
+  // its own project total; only the unfiltered sheet uses the workspace total.
+  const cohortCostUsd = data
+    ? projectId
+      ? data.projects.find((project) => project.projectId === projectId)?.costUsd?.value
+      : data.totals.costUsd?.value
+    : undefined
   return (
     <div className="space-y-3 p-4 text-sm" data-sheet-loading={query.isFetching}>
       <SortSelect value={effectiveSort} onChange={setSort} visibility={policy} />
@@ -504,16 +514,35 @@ function CostTaskPage({
             />
           ))}
           {data.tasks.nextOffset !== null && (
-            <Button
-              className="min-h-11"
-              disabled={query.isFetching}
-              onClick={() => {
-                setPagingSnapshot(data)
-                setCount((n) => n + 20)
-              }}
-            >
-              Show 20 more tasks
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                className="min-h-11"
+                disabled={query.isFetching}
+                onClick={() => {
+                  setPagingSnapshot(data)
+                  setCount((n) => n + 20)
+                }}
+              >
+                Show 20 more tasks
+              </Button>
+              <Button
+                className="min-h-11"
+                disabled={query.isFetching}
+                onClick={() => {
+                  setPagingSnapshot(data)
+                  setCount(data.tasks.total)
+                }}
+              >
+                Show all {data.tasks.total} tasks
+              </Button>
+            </div>
+          )}
+          {policy.cost && cohortCostUsd != null && data.tasks.total > 0 && (
+            <p className="text-label text-muted-foreground tabular-nums">
+              {data.tasks.rows.length < data.tasks.total
+                ? `${format(shownCostUsd, 'cost')} shown of ${format(cohortCostUsd, 'cost')} total`
+                : `All ${data.tasks.total} tasks shown · ${format(shownCostUsd, 'cost')} total`}
+            </p>
           )}
         </>
       )}

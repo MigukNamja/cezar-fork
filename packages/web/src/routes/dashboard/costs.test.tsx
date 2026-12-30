@@ -177,6 +177,40 @@ it('opens project tasks, pages explicitly, and links to project task detail', as
     ),
   ).toBe(true)
 })
+it('shows the complete cost breakdown on demand with a running reconciliation', async () => {
+  const initial = fixture()
+  initial.totals.costUsd = { value: 0.000024, reportedTasks: 2 }
+  initial.projects[0]!.costUsd = { value: 0.000024, reportedTasks: 2 }
+  // The second page replicates rows[0], so the measured task carries half the total.
+  initial.tasks.rows.forEach((row, index) => {
+    row.costUsd = index === 0 ? 0.000012 : 0
+  })
+  const { calls } = setup(undefined, initial)
+  fireEvent.click(await screen.findByRole('button', { name: 'View tasks' }))
+  const sheet = await screen.findByRole('dialog')
+  await within(sheet).findByRole('link', { name: 'Measured task' })
+  expect(within(sheet).getByText('$0.000012 shown of $0.000024 total')).toBeTruthy()
+  fireEvent.click(within(sheet).getByRole('button', { name: 'Show all 21 tasks' }))
+  expect(await within(sheet).findByRole('link', { name: 'Second task' })).toBeTruthy()
+  expect(within(sheet).queryByRole('button', { name: 'Show all 21 tasks' })).toBeNull()
+  expect(within(sheet).queryByRole('button', { name: 'Show 20 more tasks' })).toBeNull()
+  expect(within(sheet).getByText('All 21 tasks shown · $0.000024 total')).toBeTruthy()
+  expect(calls.some((url) => url.searchParams.get('offset') === '20')).toBe(true)
+})
+it('reconciles a project sheet against the project total rather than the workspace total', async () => {
+  const initial = fixture()
+  initial.totals.costUsd = { value: 0.000024, reportedTasks: 2 }
+  initial.projects[0]!.costUsd = { value: 0.000012, reportedTasks: 1 }
+  initial.tasks.rows.forEach((row, index) => {
+    row.costUsd = index === 0 ? 0.000012 : 0
+  })
+  setup(undefined, initial)
+  fireEvent.click(await screen.findByRole('button', { name: /shop/ }))
+  const sheet = await screen.findByRole('dialog')
+  await within(sheet).findByRole('link', { name: 'Measured task' })
+  expect(within(sheet).getByText('$0.000012 shown of $0.000012 total')).toBeTruthy()
+  expect(within(sheet).queryByText(/shown of \$0\.000024 total/)).toBeNull()
+})
 it('stages fresh totals until Show and marks retained values stale on errors', async () => {
   const { client, update, fail } = setup()
   await screen.findAllByText('$0.000012')
