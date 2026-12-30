@@ -310,6 +310,27 @@ const IDLE_CLOSED_LIFECYCLE = 'run closed after inactivity — nobody replied; C
 
 /** Tail of an agent node's last turn kept as `{{nodes.<id>.summary}}`. */
 const NODE_SUMMARY_CAP = 4_000;
+
+/**
+ * What the step's own event log proves it did — tool-call IDs are the unit, so a call
+ * counted once is one call even if its frames repeat. Read-only: the nudge must not
+ * invent work the log does not show.
+ */
+export function stepWorkSummary(
+  events: Array<{ type: string; stepId?: string; [key: string]: unknown }>,
+  stepId: string,
+): string {
+  const toolCallIds = new Set<string>();
+  for (const event of events) {
+    if (event.stepId === stepId && event.type === 'tool-call') {
+      const id = event.id;
+      if (typeof id === 'string') toolCallIds.add(id);
+    }
+  }
+  const count = toolCallIds.size;
+  if (count === 0) return '';
+  return `You ran ${count} tool calls, but never emitted a verdict marker.`;
+}
 import { freshContinuationContext } from './continuation-context.ts';
 import { DEFAULT_CHECK_TIMEOUT_MS, checkExitHint, formatCheckFailure, formatDuration, runCheckCommand } from './check-step.ts';
 import { buildCheckEnv } from '../core/agent-env.ts';
@@ -9313,10 +9334,11 @@ export class RunManager {
           const own = this.store.getRun(runId)?.steps.find((s) => s.id === node.id)?.sessionId;
           if (!verdict && own && RESUMABLE_BACKENDS.has(backend) && !state.cancelled) {
             emit({ type: 'note', stepId: node.id, message: 'no verdict marker — asking the agent once more' });
+            const workSummary = stepWorkSummary(this.store.readEvents(runId), node.id);
             const nudge = await this.runAgentStep(
               runId,
               state,
-              { ...rendered, prompt: `You did not end with a verdict. ${verdictInstruction(verdicts)}` },
+              { ...rendered, prompt: `You did not end with a verdict. ${workSummary} ${verdictInstruction(verdicts)}` },
               agentInput,
               skills,
               null,
