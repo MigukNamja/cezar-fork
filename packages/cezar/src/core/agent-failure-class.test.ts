@@ -25,6 +25,7 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ['read ECONNRESET', 'transient'], // (#48)
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],
     ['API Error: 502 Bad Gateway', 'transient'],
+    ['504 status code (no body)', 'transient'], // #45 bare gateway timeout
     // account state
     ['Failed to authenticate: OAuth session expired and could not be refreshed', 'auth'], // 9e4a95db
     ['Not logged in · Please run /login', 'auth'],
@@ -64,6 +65,7 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     // A false `transient` buys a retry loop against a provider that will refuse again.
     expect(classifyAgentFailure('Error: fix the overloaded constructor in Parser.java')).toBe('other');
     expect(classifyAgentFailure('tests failed: expected status 503, got 200')).toBe('other');
+    expect(classifyAgentFailure('tests failed: expected 504 status code, got 200')).toBe('other');
     expect(classifyAgentFailure('the server returned 529 records')).toBe('other');
     expect(classifyAgentFailure('Failed to refresh the dependency lockfile')).toBe('other');
     // Bare "terminated" stays out (#2313): only undici's body-timeout wording names a passing outage.

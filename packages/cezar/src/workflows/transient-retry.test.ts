@@ -132,6 +132,32 @@ describe('a run stopped by a transient provider failure retries itself', () => {
     expect(resumed.steps.some((step) => step.sessionId === session && step.status === 'done')).toBe(true);
   }, 60_000);
 
+  it('a bare HTTP 504 gateway timeout retries itself (#45)', async () => {
+    manager = new RunManager(store, repoRoot);
+    const before = Date.now();
+    const record = manager.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:504 ship it', worktree: false });
+    await settle(record.id);
+
+    const failed = store.getRun(record.id)!;
+    expect(failed.status).toBe('failed');
+    expect(failed.autoResumeReason).toBe('transient');
+    const wait = Date.parse(failed.autoResumeAt ?? '') - before;
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(wait).toBeLessThan(60_000);
+    expect(messages(record.id).some((m) => m.startsWith('temporary provider failure — retrying automatically at'))).toBe(true);
+
+    const session = failed.steps.find((step) => step.sessionId)?.sessionId;
+    store.updateRun(record.id, { task: 'mock:done ship it' });
+    fireNow(record.id);
+    await expect.poll(() => store.getRun(record.id)?.status, { timeout: 20_000 }).toMatch(/^(done|review)$/);
+    const resumed = store.getRun(record.id)!;
+    expect(resumed.steps.some((step) => step.sessionId === session && step.status === 'done')).toBe(true);
+    expect(resumed.autoResumeAt).toBeUndefined();
+    expect(resumed.autoResumeAttempts).toBeUndefined();
+    expect(messages(record.id)).toContain(`retrying after a temporary provider failure (1/${MAX_TRANSIENT_RETRIES})`);
+    expect(deferredReports()).toEqual([]);
+  }, 60_000);
+
   it(`gives up after ${MAX_TRANSIENT_RETRIES} retries, fails as before, and reports the error then`, async () => {
     manager = new RunManager(store, repoRoot);
     const record = manager.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:overloaded ship it', worktree: false });
