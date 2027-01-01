@@ -49,6 +49,10 @@ const TRANSIENT_RES = [
   /\bworkspace routing discovery failed\b/i, // codex remote compact (5919c71a)
   /\bstream disconnected before completion\b/i, // codex
   /\bUND_ERR_BODY_TIMEOUT\b|\bbody timeout error\b/i, // undici's 300 s body timeout, relayed by pi (2313)
+  // Connection-level kills mid-response — a router abort or engine OOM destroys the socket (#48, 4615fdb7):
+  // not a refusal, so a retry after backoff is the right answer.
+  /\bUND_ERR_SOCKET\b|\bother side closed\b/i,
+  /\bsocket hang up\b|\bECONNRESET\b/i,
   /\brpm limit exceeded\b|\brequests per minute per account\b/i, // opencode provider throttle (96174abb)
   /\bmodel [^\n]{0,120}?\bis temporarily unavailable\b/i, // opencode (0399e0f1)
   /\bapi error:\s*(?:500|502|503|504)\b(?!\s*auth_unavailable)/i, // claude's upstream 5xx

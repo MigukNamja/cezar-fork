@@ -105,6 +105,33 @@ describe('a run stopped by a transient provider failure retries itself', () => {
     expect(deferredReports()).toEqual([]);
   }, 60_000);
 
+  it('books a 30 s retry for a stream-stall body timeout instead of dead-ending (#48)', async () => {
+    manager = new RunManager(store, repoRoot);
+    const before = Date.now();
+    const record = manager.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:bodytimeout ship it', worktree: false });
+    await settle(record.id);
+
+    const failed = store.getRun(record.id)!;
+    expect(failed.status).toBe('failed');
+    expect(failed.autoResumeReason).toBe('transient');
+    const wait = Date.parse(failed.autoResumeAt ?? '') - before;
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(wait).toBeLessThan(60_000);
+    expect(messages(record.id).some((m) => m.startsWith('temporary provider failure — retrying automatically at'))).toBe(true);
+    // A body timeout says nothing about the account's window: other work on it must not queue behind it.
+    const holds = manager.accountHolds();
+    expect(holds.deadline.size + holds.inFlight.size).toBe(0);
+    // Deferred until cezar knows whether the retry worked.
+    expect(deferredReports()).toEqual([]);
+
+    const session = failed.steps.find((step) => step.sessionId)?.sessionId;
+    store.updateRun(record.id, { task: 'mock:done ship it' });
+    fireNow(record.id);
+    await expect.poll(() => store.getRun(record.id)?.status, { timeout: 20_000 }).toMatch(/^(done|review)$/);
+    const resumed = store.getRun(record.id)!;
+    expect(resumed.steps.some((step) => step.sessionId === session && step.status === 'done')).toBe(true);
+  }, 60_000);
+
   it(`gives up after ${MAX_TRANSIENT_RETRIES} retries, fails as before, and reports the error then`, async () => {
     manager = new RunManager(store, repoRoot);
     const record = manager.startRun(QUICK_TASK_WORKFLOW, { task: 'mock:overloaded ship it', worktree: false });
