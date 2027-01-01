@@ -697,14 +697,16 @@ async function respond(userText, imageCount) {
     return;
   }
 
-  // `mock:overloaded` / `mock:credit` → a transient provider failure (76aa46a9) and an account
-  // state one (7d0a1d6d), in the same `is_error` result envelope (core/agent-failure-class.ts).
+  // `mock:overloaded` / `mock:credit` / `mock:504` → transient provider failures (76aa46a9, #45's
+  // bare gateway timeout) and an account state one (7d0a1d6d), in the same `is_error` result
+  // envelope (core/agent-failure-class.ts).
   const accountOrProviderError = userText.includes('mock:overloaded')
     ? 'API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.'
     : userText.includes('mock:oauthrace')
       ? 'Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute.'
     : userText.includes('mock:credit') ? 'Credit balance is too low'
-    : userText.includes('mock:enospc') ? 'ENOSPC: no space left on device, write' : undefined;
+    : userText.includes('mock:enospc') ? 'ENOSPC: no space left on device, write'
+    : userText.includes('mock:504') ? '504 status code (no body)' : undefined;
   if (accountOrProviderError) {
     emit({
       type: 'result',
