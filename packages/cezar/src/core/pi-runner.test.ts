@@ -480,6 +480,88 @@ describe('pi advisor usage entries', () => {
   });
 });
 
+/**
+ * The stalled-stream hold (#2313). A provider stall pi itself retries must not fail the step:
+ * the failed model call is held until pi's own retry resolves, and only an unresolved hold at
+ * session end is reported — the old path emitted on the first error, and the caller's interrupt
+ * aborted pi's backoff sleep ("Retry cancelled").
+ */
+const stalledStream = 'terminated: Body Timeout Error (UND_ERR_BODY_TIMEOUT)';
+const failedModelCall = (errorMessage: string): Record<string, unknown> => ({
+  type: 'message_end',
+  message: { role: 'assistant', stopReason: 'error', errorMessage, content: [] },
+});
+const answeredModelCall = (text: string): Record<string, unknown> => ({
+  type: 'message_end',
+  message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] },
+});
+const retryStarted = { type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: stalledStream };
+
+describe('a stalled stream pi retries does not fail the step (#2313)', () => {
+  it('holds the failed call while pi retries, and a successful retry carries the turn on', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') {
+        send(failedModelCall(stalledStream));
+        send(retryStarted);
+        send(answeredModelCall('the reply that finally arrived'));
+        send({ type: 'auto_retry_end', success: true, attempt: 1 });
+        send({ type: 'agent_settled' });
+      }
+    });
+    const result = await pi.finish();
+    expect(pi.events.some((e) => e.type === 'error')).toBe(false);
+    expect(pi.events.some((e) => e.type === 'turn-end')).toBe(true);
+    expect(result.text).toContain('the reply that finally arrived');
+  });
+
+  it('fails the step with pi\u2019s final error when the retry budget runs out at agent_settled', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') {
+        send(failedModelCall(stalledStream));
+        send(retryStarted);
+        send(failedModelCall(`${stalledStream} (attempt 2)`));
+        send({ type: 'agent_settled' });
+      }
+    });
+    await pi.finish();
+    const errors = pi.events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ type: 'error', message: `${stalledStream} (attempt 2)` });
+  });
+
+  it('reports the held failure when the session ends before the retry resolves', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') {
+        send(failedModelCall(stalledStream));
+        send(retryStarted);
+      }
+    });
+    await pi.finish();
+    const errors = pi.events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ type: 'error', message: stalledStream });
+  });
+
+  it('reports pi\u2019s cancellation when a retry is aborted, and not the held failure twice', async () => {
+    const pi = fakePi((command, send) => {
+      if (command.type === 'get_state') send(stateAnswer(command.id, ANTHROPIC));
+      if (command.type === 'prompt') {
+        send(failedModelCall(stalledStream));
+        send(retryStarted);
+        send({ type: 'auto_retry_end', success: false, attempt: 1, finalError: 'Retry cancelled' });
+        send({ type: 'agent_settled' });
+      }
+    });
+    await pi.finish();
+    const errors = pi.events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ type: 'error', message: 'Retry cancelled' });
+  });
+});
+
 describe('pi is not given a prompt until it runs the model asked for', () => {
   it('lets the prompt through when pi already named the requested model', async () => {
     const pi = fakePi((command, send) => {

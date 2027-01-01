@@ -83,6 +83,9 @@ export class PiRunner implements AgentRunner {
     child.stdin.on('error', () => {});
     let open = true;
     let settled = true;
+    // #2313: a failed model call is held until pi's own auto-retry resolves — emitting on the
+    // first error makes the caller interrupt the session, aborting pi's backoff sleep.
+    let heldFailure: string | undefined;
     let timedOut = false;
     // A SIGTERM cezar sent (end watchdog, interrupt) comes back as exit 143 — not an agent failure (#703).
     let terminatedByCezar = false;
@@ -337,7 +340,7 @@ export class PiRunner implements AgentRunner {
             // boundary just as they can across text_delta frames.
             textCoalescer.complete(undefined, assistantMessageText(value.message.content));
             const failure = assistantFailure(value.message);
-            if (failure) onEvent?.({ type: 'error', message: failure.message });
+            if (failure) heldFailure = failure.message;
             const usage = usageValues(value.message.usage);
             if (usage) {
               tokensUsed += usage.weighted;
@@ -368,13 +371,23 @@ export class PiRunner implements AgentRunner {
           } else if (value.type === 'agent_settled') {
             textCoalescer.flush();
             settled = true;
+            // #2313: an exhausted retry ends at agent_settled (pi emits no auto_retry_end for it),
+            // so the held failure is pi's final word on the turn.
+            if (heldFailure !== undefined) {
+              const message = heldFailure;
+              heldFailure = undefined;
+              onEvent?.({ type: 'error', message });
+            }
             onEvent?.({ type: 'turn-end' });
             if (opts.autoEndAfterFirstTurn && open && !autoEndTimer) {
               autoEndTimer = setTimeout(end, AUTO_END_DELAY_MS);
               autoEndTimer.unref?.();
             }
-          } else if (value.type === 'auto_retry_end' && value.success === false) {
-            onEvent?.({ type: 'error', message: string(value.finalError) ?? 'pi gave up retrying the model call' });
+          } else if (value.type === 'auto_retry_end') {
+            heldFailure = undefined;
+            if (value.success === false) {
+              onEvent?.({ type: 'error', message: string(value.finalError) ?? 'pi gave up retrying the model call' });
+            }
           } else if (value.type === 'extension_error') {
             onEvent?.({ type: 'note', message: string(value.error) ?? 'pi extension error' });
           }
@@ -388,6 +401,12 @@ export class PiRunner implements AgentRunner {
         open = false;
         // EOF, abort and timeout may leave a message without message_end.
         textCoalescer.flush();
+        // #2313: a session that ended before pi's retry resolved still owes its failure.
+        if (heldFailure !== undefined) {
+          const message = heldFailure;
+          heldFailure = undefined;
+          onEvent?.({ type: 'error', message });
+        }
       }
 
       const exitCode = await waitForExit(child);

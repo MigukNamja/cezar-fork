@@ -19,6 +19,7 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ['Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again', 'transient'], // 204c5e03
     ['opencode: Provider is overloaded — retry at 2026-10-26T07:00:00.000Z', 'transient'],
     ['stream disconnected before completion: error sending request', 'transient'], // codex
+    ['terminated: Body Timeout Error (UND_ERR_BODY_TIMEOUT)', 'transient'], // undici's body timeout relayed by pi (2313)
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],
     ['API Error: 502 Bad Gateway', 'transient'],
     // account state
@@ -60,6 +61,9 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     expect(classifyAgentFailure('tests failed: expected status 503, got 200')).toBe('other');
     expect(classifyAgentFailure('the server returned 529 records')).toBe('other');
     expect(classifyAgentFailure('Failed to refresh the dependency lockfile')).toBe('other');
+    // Bare "terminated" stays out (#2313): only undici's body-timeout wording names a passing outage.
+    expect(classifyAgentFailure('the worker was terminated by the OS')).toBe('other');
+    expect(classifyAgentFailure('pi CLI terminated with code 143')).toBe('other');
   });
 });
 

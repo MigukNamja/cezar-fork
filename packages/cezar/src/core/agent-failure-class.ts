@@ -48,6 +48,7 @@ const TRANSIENT_RES = [
   /\bmodel is (?:currently )?at capacity\b/i, // codex (a1c2fcc2)
   /\bworkspace routing discovery failed\b/i, // codex remote compact (5919c71a)
   /\bstream disconnected before completion\b/i, // codex
+  /\bUND_ERR_BODY_TIMEOUT\b|\bbody timeout error\b/i, // undici's 300 s body timeout, relayed by pi (2313)
   /\brpm limit exceeded\b|\brequests per minute per account\b/i, // opencode provider throttle (96174abb)
   /\bmodel [^\n]{0,120}?\bis temporarily unavailable\b/i, // opencode (0399e0f1)
   /\bapi error:\s*(?:500|502|503|504)\b(?!\s*auth_unavailable)/i, // claude's upstream 5xx
