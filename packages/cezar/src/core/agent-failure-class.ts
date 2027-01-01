@@ -52,6 +52,7 @@ const TRANSIENT_RES = [
   /\brpm limit exceeded\b|\brequests per minute per account\b/i, // opencode provider throttle (96174abb)
   /\bmodel [^\n]{0,120}?\bis temporarily unavailable\b/i, // opencode (0399e0f1)
   /\bapi error:\s*(?:500|502|503|504)\b(?!\s*auth_unavailable)/i, // claude's upstream 5xx
+  /\b504 status code \(no body\)/i, // bare gateway timeout from an HTTP client with no error body (#45)
 ] as const;
 
 /** Classify an agent's terminal error text. Never throws; `other` for anything not recognised. */
