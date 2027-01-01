@@ -20,6 +20,9 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ['opencode: Provider is overloaded — retry at 2026-10-26T07:00:00.000Z', 'transient'],
     ['stream disconnected before completion: error sending request', 'transient'], // codex
     ['terminated: Body Timeout Error (UND_ERR_BODY_TIMEOUT)', 'transient'], // undici's body timeout relayed by pi (2313)
+    ['fetch failed: other side closed', 'transient'], // a router abort or engine kill destroying the socket mid-response (#48, 4615fdb7)
+    ['socket hang up', 'transient'], // the same connection-level kill in other HTTP stacks (#48)
+    ['read ECONNRESET', 'transient'], // (#48)
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],
     ['API Error: 502 Bad Gateway', 'transient'],
     ['504 status code (no body)', 'transient'], // #45 bare gateway timeout
@@ -54,6 +57,8 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
   it('reads the agent error behind the prefixes run.ts adds', () => {
     expect(classifyAgentFailure('continue failed: API Error: 529 Overloaded')).toBe('transient');
     expect(classifyAgentFailure('step "work" failed: Credit balance is too low')).toBe('billing');
+    expect(classifyAgentFailure('continue failed: terminated: Body Timeout Error (UND_ERR_BODY_TIMEOUT)')).toBe('transient'); // #48
+    expect(classifyAgentFailure('step "work" failed: fetch failed: other side closed')).toBe('transient'); // #48
   });
 
   it('stays narrow: prose that merely mentions an outage is not a transient failure', () => {
@@ -93,6 +98,16 @@ describe('transientRetryDelayMs', () => {
   it('gives the OAuth refresh race three retries and every other transient failure two (#1480)', () => {
     expect(transientRetryCap('Failed to refresh OAuth token: another Claude Code process is refreshing it')).toBe(3);
     expect(transientRetryCap('API Error: 529 Overloaded')).toBe(2);
+  });
+
+  it('arms the 30 s / 2-retry schedule for body timeouts and socket kills (#48)', () => {
+    const stall = 'terminated: Body Timeout Error (UND_ERR_BODY_TIMEOUT)';
+    expect(transientRetryCap(stall)).toBe(2);
+    expect(transientRetryDelayMs(1, stall)).toBe(30_000);
+    expect(transientRetryDelayMs(2, stall)).toBe(120_000);
+    const kill = 'fetch failed: other side closed';
+    expect(transientRetryCap(kill)).toBe(2);
+    expect(transientRetryDelayMs(1, kill)).toBe(30_000);
   });
 });
 
