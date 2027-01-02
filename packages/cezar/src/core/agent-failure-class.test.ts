@@ -26,6 +26,9 @@ describe('classifyAgentFailure — the agent CLIs\' own words (telemetry fingerp
     ['{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', 'transient'],
     ['API Error: 502 Bad Gateway', 'transient'],
     ['504 status code (no body)', 'transient'], // #45 bare gateway timeout
+    ['qwen4-35b is restarting; retry shortly', 'transient'], // the splash-router's engine_recovering recovery reply (#51)
+    ['m5-nano-q4 is restarting; retry shortly — every advisor attempt failed', 'transient'], // advisor-suffixed variant of the same recovery wording (#51)
+    ['model recovery timed out', 'transient'], // the splash-router's queue-timeout sibling recovery wording (#51)
     // account state
     ['Failed to authenticate: OAuth session expired and could not be refreshed', 'auth'], // 9e4a95db
     ['Not logged in · Please run /login', 'auth'],
